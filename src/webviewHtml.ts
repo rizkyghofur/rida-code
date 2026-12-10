@@ -410,8 +410,8 @@ export function getWebviewHtml(
       background: rgba(255, 255, 255, 0.2);
     }
     .send-circle.busy {
-      background: rgba(244, 67, 54, 0.22);
-      color: #ff8a80;
+      background: rgba(255, 255, 255, 0.12);
+      color: #f87171;
     }
     .popover {
       position: absolute;
@@ -1213,6 +1213,8 @@ export function getWebviewHtml(
     let workTimer = null;
     let workStepsEl = null;
     let workLabelEl = null;
+    let workChevEl = null;
+    let workStatusText = 'Thinking...';
 
     function showThinking() {
       if (workTimer) { clearInterval(workTimer); workTimer = null; }
@@ -1222,13 +1224,15 @@ export function getWebviewHtml(
       block.className = 'worked-block';
       const toggle = document.createElement('button');
       toggle.className = 'worked-toggle';
+      workStatusText = 'Thinking...';
       workLabelEl = document.createElement('span');
       workLabelEl.className = 'thinking-row';
       workLabelEl.style.padding = '0';
-      workLabelEl.textContent = 'Thinking... 0s';
+      workLabelEl.textContent = workStatusText + ' 0s';
       const chev = document.createElement('span');
-      chev.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;';
+      chev.style.cssText = 'display:none;align-items:center;justify-content:center;';
       chev.innerHTML = '<svg class="worked-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+      workChevEl = chev;
       toggle.appendChild(workLabelEl);
       toggle.appendChild(chev);
 
@@ -1236,6 +1240,7 @@ export function getWebviewHtml(
       stepsEl.className = 'worked-steps';
       workStepsEl = stepsEl;
       toggle.onclick = () => {
+        if (stepsEl.children.length === 0) return;
         const isOpen = stepsEl.classList.toggle('open');
         const svg = toggle.querySelector('.worked-chev');
         if (svg) svg.style.transform = isOpen ? 'rotate(90deg)' : 'rotate(0deg)';
@@ -1249,12 +1254,13 @@ export function getWebviewHtml(
       workTimer = setInterval(() => {
         if (!workLabelEl) return;
         const sec = Math.floor((Date.now() - turnStartTime) / 1000);
-        workLabelEl.textContent = 'Thinking... ' + sec + 's';
+        workLabelEl.textContent = workStatusText + ' ' + sec + 's';
       }, 1000);
     }
 
     function appendLiveStep(step) {
       currentTurnSteps.push(step);
+      if (workChevEl) workChevEl.style.display = 'inline-flex';
       if (!workStepsEl) return;
       const s = document.createElement('div');
       if (typeof step === 'string') {
@@ -1292,16 +1298,12 @@ export function getWebviewHtml(
       if (workLabelEl) {
         const elapsed = Math.max(1, Math.round((Date.now() - turnStartTime) / 1000));
         workLabelEl.classList.remove('thinking-row');
-        workLabelEl.textContent = 'Worked for ' + elapsed + 's';
-      }
-      if (workStepsEl && currentTurnSteps.length === 0) {
-        const s = document.createElement('div');
-        s.textContent = 'Generated response';
-        workStepsEl.appendChild(s);
+        workLabelEl.textContent = (currentTurnSteps.length > 0 ? 'Worked for ' : 'Thought for ') + elapsed + 's';
       }
       thinkingEl = null;
       workLabelEl = null;
       workStepsEl = null;
+      workChevEl = null;
     }
 
     function renderWorkedBlock() {
@@ -1504,7 +1506,7 @@ export function getWebviewHtml(
             const found = availableModels.find((m) => m.id === currentModel) || availableModels[0];
             if (found) {
               currentModel = found.id;
-              activeModelLabel.textContent = found.label;
+              updateModelPillLabel(found.label);
             }
             renderModels();
           }
@@ -1584,7 +1586,23 @@ export function getWebviewHtml(
           });
           mentionsPopup.classList.add('visible');
           break;
-        case 'toolCall':
+        case 'toolCall': {
+          const args = msg.args || {};
+          const shortPath = (p) => String(p || '').split(/[\\\\/]/).pop() || String(p || '');
+          if (msg.name === 'read_file') workStatusText = 'Reading ' + shortPath(args.path) + '...';
+          else if (msg.name === 'write_file') workStatusText = 'Writing ' + shortPath(args.path) + '...';
+          else if (msg.name === 'edit_file') workStatusText = 'Editing ' + shortPath(args.path) + '...';
+          else if (msg.name === 'list_dir') workStatusText = 'Listing ' + (args.path || '.') + '...';
+          else if (msg.name === 'run_command') workStatusText = 'Running ' + String(args.command || '').slice(0, 28) + '...';
+          else if (msg.name === 'browser_fetch') workStatusText = 'Fetching URL...';
+          else if (msg.name === 'generate_image') workStatusText = 'Generating image...';
+          else if (msg.name === 'invoke_subagent') workStatusText = 'Running subagent (' + (args.role || 'helper') + ')...';
+          else if (msg.name === 'call_mcp_tool') workStatusText = 'Calling MCP (' + (args.toolName || '') + ')...';
+          else workStatusText = 'Running ' + msg.name + '...';
+          if (workLabelEl) {
+            const sec = Math.floor((Date.now() - turnStartTime) / 1000);
+            workLabelEl.textContent = workStatusText + ' ' + sec + 's';
+          }
           if (msg.name === 'generate_image') {
             const badge = document.createElement('div');
             badge.className = 'nano-badge';
@@ -1597,6 +1615,7 @@ export function getWebviewHtml(
             appendLiveStep(msg.name + ' ' + JSON.stringify(msg.args));
           }
           break;
+        }
         case 'toolResult':
           if (msg.name === 'run_command' && msg.result) {
             appendLiveStep({
@@ -1630,7 +1649,11 @@ export function getWebviewHtml(
           }
           break;
         case 'assistantChunk':
-          removeThinking();
+          workStatusText = 'Writing response...';
+          if (workLabelEl) {
+            const sec = Math.floor((Date.now() - turnStartTime) / 1000);
+            workLabelEl.textContent = workStatusText + ' ' + sec + 's';
+          }
           if (!streamingEl) {
             streamingText = '';
             streamingEl = addMessage('assistant', '');
@@ -1640,6 +1663,7 @@ export function getWebviewHtml(
           messagesEl.scrollTop = messagesEl.scrollHeight;
           break;
         case 'assistantReply':
+          setBusyState(false);
           removeThinking();
           renderWorkedBlock();
           if (streamingEl) {
@@ -1651,6 +1675,7 @@ export function getWebviewHtml(
           }
           break;
         case 'assistantError':
+          setBusyState(false);
           removeThinking();
           streamingEl = null;
           streamingText = '';
