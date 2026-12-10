@@ -98,12 +98,12 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'generate_image',
-        description: 'Generate an image from a text prompt using Gemini Nano Banana and save it to the workspace.',
+        description: 'Generate an image from a text prompt using Gemini Nano Banana and save it to conversation artifact storage (or a workspace outputPath if requested).',
         parameters: {
           type: 'OBJECT',
           properties: {
             prompt: { type: 'STRING', description: 'Detailed image generation prompt.' },
-            outputPath: { type: 'STRING', description: 'Optional relative path to save the PNG image.' }
+            outputPath: { type: 'STRING', description: 'Optional relative path in workspace. Omit to store in conversation artifacts.' }
           },
           required: ['prompt']
         }
@@ -135,14 +135,24 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'write_artifact',
-        description: 'Create a conversation-only markdown/report artifact stored outside the user project directory.',
+        description: 'Create a conversation-only markdown/report/document artifact stored in conversation artifact storage outside the user project directory.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            filename: { type: 'STRING', description: 'Artifact filename (e.g. plan.md, report.md).' },
+            filename: { type: 'STRING', description: 'Artifact filename (e.g. plan.md, change_report_v2.md).' },
+            title: { type: 'STRING', description: 'Short human-readable title for the Artifact card (e.g. Change Report V2).' },
+            summary: { type: 'STRING', description: '1-2 sentence summary shown on the Artifact card.' },
             content: { type: 'STRING', description: 'Full markdown content of the artifact.' }
           },
           required: ['filename', 'content']
+        }
+      },
+      {
+        name: 'list_artifacts',
+        description: 'List all reports, markdown files, and media stored in the current conversation artifact directory.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {}
         }
       }
     ]
@@ -155,6 +165,15 @@ function resolveWorkspacePath(inputPath: string): string {
     return inputPath;
   }
   return path.resolve(root, inputPath);
+}
+
+function resolveReadablePath(inputPath: string, artifactDir?: string): string {
+  const direct = resolveWorkspacePath(inputPath);
+  if (!fs.existsSync(direct) && artifactDir && !path.isAbsolute(inputPath)) {
+    const artPath = path.join(artifactDir, path.basename(inputPath));
+    if (fs.existsSync(artPath)) return artPath;
+  }
+  return direct;
 }
 
 export async function executeTool(
@@ -184,7 +203,7 @@ export async function executeTool(
   try {
     switch (name) {
       case 'read_file': {
-        const filePath = resolveWorkspacePath(String(args.path || ''));
+        const filePath = resolveReadablePath(String(args.path || ''), artifactDir);
         const content = await fs.promises.readFile(filePath, 'utf8');
         const truncated = content.length > 30000 ? content.slice(0, 30000) + '\n...[truncated]' : content;
         return { path: filePath, content: truncated };
@@ -207,7 +226,7 @@ export async function executeTool(
       }
 
       case 'edit_file': {
-        const filePath = resolveWorkspacePath(String(args.path || ''));
+        const filePath = resolveReadablePath(String(args.path || ''), artifactDir);
         const original = await fs.promises.readFile(filePath, 'utf8');
         const target = String(args.target ?? '');
         const replacement = String(args.replacement ?? '');
@@ -312,8 +331,11 @@ export async function executeTool(
           return { success: false, error: 'Gemini API Key is required for image generation.' };
         }
         const imgPrompt = String(args.prompt || '');
-        const relOut = String(args.outputPath || `generated_${Date.now()}.png`);
-        const outPath = resolveWorkspacePath(relOut);
+        const customOut = typeof args.outputPath === 'string' ? args.outputPath.trim() : '';
+        const defaultName = `generated_${Date.now()}.png`;
+        const outPath = !customOut && artifactDir
+          ? path.join(artifactDir, defaultName)
+          : resolveWorkspacePath(customOut || defaultName);
 
         let imageModel = 'gemini-2.5-flash-image';
         try {
@@ -371,9 +393,27 @@ export async function executeTool(
         }
         const safeName = path.basename(String(args.filename || 'artifact.md'));
         const outPath = path.join(artifactDir, safeName);
+        const rawContent = String(args.content ?? '');
+        const title = String(args.title || '').trim() ||
+          safeName.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+        const plainSummary = rawContent.replace(/^#+\s*/gm, '').replace(/[`*_>#]/g, '').replace(/\s+/g, ' ').trim();
+        const summary = String(args.summary || '').trim() ||
+          (plainSummary.length > 180 ? plainSummary.slice(0, 177) + '...' : plainSummary);
         await fs.promises.mkdir(artifactDir, { recursive: true });
-        await fs.promises.writeFile(outPath, String(args.content ?? ''), 'utf8');
-        return { success: true, path: outPath, filename: safeName, isArtifact: true };
+        await fs.promises.writeFile(outPath, rawContent, 'utf8');
+        return { success: true, path: outPath, filename: safeName, title, summary, isArtifact: true };
+      }
+
+      case 'list_artifacts': {
+        if (!artifactDir || !fs.existsSync(artifactDir)) {
+          return { artifacts: [] };
+        }
+        const entries = await fs.promises.readdir(artifactDir, { withFileTypes: true });
+        return {
+          artifacts: entries
+            .filter((e) => e.isFile())
+            .map((e) => ({ filename: e.name, path: path.join(artifactDir, e.name) }))
+        };
       }
 
       case 'call_mcp_tool': {
