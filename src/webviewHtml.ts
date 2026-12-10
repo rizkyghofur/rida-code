@@ -564,7 +564,7 @@ export function getWebviewHtml(
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
       </button>
       <button class="ghost-btn" id="btnSearchConvs" title="Search Conversations" style="padding:4px;">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       </button>
       <span id="headerTitle">New Conversation</span>
     </div>
@@ -778,11 +778,31 @@ export function getWebviewHtml(
       const q = (convSearchInput.value || '').toLowerCase();
       convListEl.innerHTML = '';
       allConversations
-        .filter((c) => !q || String(c.title || '').toLowerCase().includes(q))
+        .filter((c) => {
+          if (!q) return true;
+          return (
+            String(c.title || '').toLowerCase().includes(q) ||
+            String(c.searchText || '').toLowerCase().includes(q)
+          );
+        })
         .forEach((c) => {
           const row = document.createElement('div');
           row.className = 'conv-item' + (c.id === currentConvId ? ' active' : '');
-          row.innerHTML = '<span class="conv-title">' + c.title + '</span><span class="conv-time">' + formatRelTime(c.updatedAt) + '</span>';
+          row.style.flexDirection = 'column';
+          row.style.alignItems = 'stretch';
+          const top = document.createElement('div');
+          top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;';
+          top.innerHTML = '<span class="conv-title">' + c.title + '</span><span class="conv-time">' + formatRelTime(c.updatedAt) + '</span>';
+          row.appendChild(top);
+          if (q && c.searchText) {
+            const idx = c.searchText.toLowerCase().indexOf(q);
+            if (idx >= 0) {
+              const snippet = document.createElement('div');
+              snippet.style.cssText = 'font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;';
+              snippet.textContent = '...' + c.searchText.slice(Math.max(0, idx - 15), idx + 40) + '...';
+              row.appendChild(snippet);
+            }
+          }
           row.onclick = () => {
             vscode.postMessage({ type: 'loadConversation', id: c.id });
             historyDrawer.classList.remove('visible');
