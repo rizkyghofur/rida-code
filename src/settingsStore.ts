@@ -155,6 +155,10 @@ export async function saveAppearanceSettings(
 export interface ConversationMessage {
   role: 'user' | 'assistant' | 'error';
   text: string;
+  workMeta?: {
+    label: string;
+    steps: unknown[];
+  };
 }
 
 export interface ConversationRecord {

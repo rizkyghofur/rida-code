@@ -2,6 +2,7 @@ import { GEMINI_TOOLS, executeTool } from './agentTools';
 
 export interface GeminiPart {
   text?: string;
+  thought?: boolean;
   inlineData?: { mimeType: string; data: string };
   fileData?: { mimeType: string; fileUri: string };
   functionCall?: { name: string; args: Record<string, unknown> };
@@ -15,6 +16,7 @@ export interface GeminiContent {
 
 export interface AgentCallbacks {
   onChunk?: (text: string) => void;
+  onThought?: (text: string) => void;
   onToolCall: (name: string, args: Record<string, unknown>) => void;
   onToolResult: (name: string, result: Record<string, unknown>) => void;
 }
@@ -96,10 +98,18 @@ export async function runGeminiAgentTurn(
             };
             const chunkParts = chunk.candidates?.[0]?.content?.parts || [];
             for (const p of chunkParts) {
-              if (p.text) {
+              if (p.text && p.thought) {
+                callbacks.onThought?.(p.text);
+                const last = parts[parts.length - 1];
+                if (last && last.text !== undefined && last.thought && !last.functionCall) {
+                  last.text += p.text;
+                } else {
+                  parts.push({ text: p.text, thought: true });
+                }
+              } else if (p.text) {
                 callbacks.onChunk?.(p.text);
                 const last = parts[parts.length - 1];
-                if (last && last.text !== undefined && !last.functionCall) {
+                if (last && last.text !== undefined && !last.thought && !last.functionCall) {
                   last.text += p.text;
                 } else {
                   parts.push({ text: p.text });
@@ -119,7 +129,11 @@ export async function runGeminiAgentTurn(
 
     const functionCalls = parts.filter((p) => p.functionCall);
     if (functionCalls.length === 0) {
-      const reply = parts.map((p) => p.text || '').join('\n').trim() || '(No response)';
+      const reply = parts
+        .filter((p) => !p.thought)
+        .map((p) => p.text || '')
+        .join('\n')
+        .trim() || '(No response)';
       return { reply, updatedHistory: workingHistory };
     }
 
