@@ -36,7 +36,16 @@ export async function runGeminiAgentTurn(
   permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo',
   artifactDir?: string
 ): Promise<{ reply: string; updatedHistory: GeminiContent[] }> {
-  const workingHistory: GeminiContent[] = [...history];
+  let workingHistory: GeminiContent[] = [...history];
+  if (workingHistory.length > 30) {
+    let sliceIdx = workingHistory.length - 28;
+    while (sliceIdx < workingHistory.length && workingHistory[sliceIdx].role !== 'user') {
+      sliceIdx++;
+    }
+    if (sliceIdx < workingHistory.length) {
+      workingHistory = [workingHistory[0], ...workingHistory.slice(sliceIdx)];
+    }
+  }
   const maxSteps = 10;
 
   for (let step = 0; step < maxSteps; step++) {

@@ -62,6 +62,18 @@ export const GEMINI_TOOLS = [
         }
       },
       {
+        name: 'grep_search',
+        description: 'Search for a text pattern across workspace files and return matching file paths and line numbers.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            pattern: { type: 'STRING', description: 'Text or regex pattern to search for.' },
+            path: { type: 'STRING', description: 'Optional relative subdirectory to search in (default ".").' }
+          },
+          required: ['pattern']
+        }
+      },
+      {
         name: 'run_command',
         description: 'Run a shell command in the workspace root.',
         parameters: {
@@ -224,6 +236,43 @@ export async function executeTool(
           .slice(0, 100)
           .map((e) => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' }));
         return { path: dirPath, items };
+      }
+
+      case 'grep_search': {
+        const baseDir = resolveWorkspacePath(String(args.path || '.'));
+        const pattern = String(args.pattern || '');
+        const regex = new RegExp(pattern, 'i');
+        const matches: Array<{ file: string; line: number; text: string }> = [];
+
+        const walk = async (dir: string): Promise<void> => {
+          if (matches.length >= 50) return;
+          const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+          for (const e of entries) {
+            if (matches.length >= 50) break;
+            if (e.name.startsWith('.git') || e.name === 'node_modules' || e.name === 'out' || e.name === 'dist') continue;
+            const full = path.join(dir, e.name);
+            if (e.isDirectory()) {
+              await walk(full);
+            } else if (e.isFile()) {
+              const stat = await fs.promises.stat(full);
+              if (stat.size > 500_000) continue;
+              const raw = await fs.promises.readFile(full, 'utf8');
+              const lines = raw.split('\n');
+              for (let i = 0; i < lines.length && matches.length < 50; i++) {
+                if (regex.test(lines[i])) {
+                  matches.push({
+                    file: path.relative(root, full).replace(/\\/g, '/'),
+                    line: i + 1,
+                    text: lines[i].trim().slice(0, 160)
+                  });
+                }
+              }
+            }
+          }
+        };
+
+        await walk(baseDir);
+        return { pattern, count: matches.length, matches };
       }
 
       case 'run_command': {
