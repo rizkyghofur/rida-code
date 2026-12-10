@@ -8,6 +8,7 @@ export interface CustomItem {
   name: string;
   description: string;
   content: string;
+  filePath?: string;
   enabled: boolean;
   scope: 'Global' | 'Workspace';
 }
@@ -155,6 +156,7 @@ export async function saveAppearanceSettings(
 export interface ConversationMessage {
   role: 'user' | 'assistant' | 'error';
   text: string;
+  timestamp?: number;
   workMeta?: {
     label: string;
     steps: unknown[];
@@ -200,6 +202,7 @@ function scanSkillsDir(dirPath: string): CustomItem[] {
         name: entry.name,
         description: descMatch ? descMatch[1].trim() : 'Auto-discovered skill',
         content: raw,
+        filePath: skillFile,
         enabled: true,
         scope: 'Global'
       });
@@ -280,17 +283,32 @@ export function buildCustomizationsPrompt(context: vscode.ExtensionContext): str
 
   const activeSkills = data.skills.filter((s) => s.enabled);
   if (activeSkills.length) {
-    sections.push('## Skills (use read_file on SKILL.md if full instructions are needed)\n' + activeSkills.map((s) => `- ${s.name}: ${s.description}`).join('\n'));
+    sections.push(
+      '## Skills (IMPORTANT: if a skill matches the task, call read_file on its SKILL.md path first and follow its instructions)\n' +
+        activeSkills
+          .map((s) =>
+            s.filePath
+              ? `- ${s.name} (${s.filePath}): ${s.description}`
+              : `- ${s.name}: ${s.description}\n  Instructions: ${s.content}`
+          )
+          .join('\n')
+    );
   }
 
   const activeSubagents = data.subagents.filter((a) => a.enabled);
   if (activeSubagents.length) {
-    sections.push('## Subagents\n' + activeSubagents.map((a) => `- ${a.name}: ${a.content}`).join('\n'));
+    sections.push(
+      '## Subagents (delegate using invoke_subagent(role, prompt))\n' +
+        activeSubagents.map((a) => `- ${a.name}: ${a.content}`).join('\n')
+    );
   }
 
   const activeMcp = data.mcpTools.filter((m) => m.enabled);
   if (activeMcp.length) {
-    sections.push('## MCP Tools\n' + activeMcp.map((m) => `- ${m.name} (${m.content}): ${m.description}`).join('\n'));
+    sections.push(
+      '## MCP Tools (execute using call_mcp_tool(serverName, toolName, arguments))\n' +
+        activeMcp.map((m) => `- serverName="${m.name}" (${m.content}): ${m.description}`).join('\n')
+    );
   }
 
   return sections.join('\n\n');
