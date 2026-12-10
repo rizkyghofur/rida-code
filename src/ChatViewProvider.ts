@@ -733,20 +733,56 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           onToolCall: (name, args) => {
             if (name === "run_command") {
               lastCmd = String(args.command || "");
-            } else if (name !== "edit_file" && name !== "write_file" && name !== "generate_image") {
-              const shortP = (p: unknown) => String(p || "").split(/[\\/]/).pop() || String(p || "");
-              if (name === "read_file") turnSteps.push(`Analyzed ${shortP(args.path)}`);
-              else if (name === "list_dir") turnSteps.push(`Listed ${args.path || "."}`);
-              else if (name === "browser_fetch") turnSteps.push(`Fetched ${args.url || ""}`);
-              else if (name === "invoke_subagent") turnSteps.push(`Subagent (${args.role || "helper"})`);
-              else if (name === "call_mcp_tool") turnSteps.push(`MCP ${args.serverName || ""}.${args.toolName || ""}`);
-              else turnSteps.push(`${name} ${JSON.stringify(args)}`);
+            } else if (name === "read_file" || name === "list_dir" || name === "browser_fetch" || name === "invoke_subagent" || name === "call_mcp_tool") {
+              lastCmd = JSON.stringify(args || {});
             }
             this.view?.webview.postMessage({ type: "toolCall", name, args });
           },
           onToolResult: (name, res) => {
             if (name === "run_command") {
               turnSteps.push({ type: "command", command: lastCmd, stdout: res.stdout || "", stderr: res.stderr || "" });
+            } else if (name === "list_dir") {
+              const items = (res.items as Array<{ name: string; type: string }>) || [];
+              const dirPath = String(res.path || ".");
+              turnSteps.push({
+                type: "detail",
+                title: `Listed ${path.basename(dirPath) || dirPath} (${items.length} items)`,
+                detail: items.map((i) => (i.type === "dir" ? `${i.name}/` : i.name)).join("\n") || "(empty)"
+              });
+            } else if (name === "read_file") {
+              const fp = String(res.path || "");
+              const content = String(res.content || "");
+              const lines = content ? content.split("\n").length : 0;
+              turnSteps.push({
+                type: "detail",
+                title: `Analyzed ${path.basename(fp) || fp} (${lines} lines)`,
+                detail: content.slice(0, 1500)
+              });
+            } else if (name === "browser_fetch") {
+              turnSteps.push({
+                type: "detail",
+                title: `Fetched ${String(res.url || "")} (${res.status || ""})`,
+                detail: String(res.text || "").slice(0, 1500)
+              });
+            } else if (name === "invoke_subagent") {
+              turnSteps.push({
+                type: "detail",
+                title: `Subagent (${String(res.role || "helper")})`,
+                detail: String(res.reply || res.error || "").slice(0, 1500)
+              });
+            } else if (name === "call_mcp_tool") {
+              turnSteps.push({
+                type: "detail",
+                title: "Called MCP tool",
+                detail: JSON.stringify(res, null, 2).slice(0, 1500)
+              });
+            } else if (name === "generate_image" && res.success) {
+              const gp = String(res.path || "");
+              turnSteps.push({
+                type: "detail",
+                title: `Generated ${path.basename(gp) || "image"}`,
+                detail: `Saved to: ${gp}`
+              });
             } else if ((name === "edit_file" || name === "write_file") && res.success) {
               const p = String(res.path || "");
               turnSteps.push({
@@ -777,11 +813,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         label: (turnSteps.length > 0 ? "Worked for " : "Thought for ") + elapsed + "s",
         steps: turnSteps,
       };
-      this.uiMessages.push({ role: "assistant", text: result.reply, workMeta });
+      const msgTs = Date.now();
+      this.uiMessages.push({ role: "assistant", text: result.reply, workMeta, timestamp: msgTs });
       await this.persistCurrentConversation(apiKey, model);
       this.view?.webview.postMessage({
         type: "assistantReply",
         text: result.reply,
+        timestamp: msgTs,
       });
       if (getNotificationSettings(this.context).notifyOnComplete) {
         this.view?.webview.postMessage({
