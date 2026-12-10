@@ -201,11 +201,11 @@ export function getWebviewHtml(
     .worked-toggle:hover { color: var(--fg); }
     .worked-steps {
       display: none;
-      margin: 4px 0 4px 10px;
-      padding-left: 10px;
+      margin: 8px 0 8px 10px;
+      padding-left: 14px;
       border-left: 1px solid var(--border);
       flex-direction: column;
-      gap: 4px;
+      gap: 10px;
       font-size: 12px;
     }
     .worked-steps.open { display: flex; }
@@ -1308,7 +1308,7 @@ export function getWebviewHtml(
         detToggle.appendChild(titleSpan);
         detToggle.appendChild(chevBtn);
         const detPre = document.createElement('pre');
-        detPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;';
+        detPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:6px 0 2px;max-height:160px;overflow:auto;font-size:11px;line-height:1.45;white-space:pre-wrap;';
         detPre.textContent = step.detail || '';
         const toggleDet = () => {
           const open = detPre.style.display === 'none';
@@ -1325,7 +1325,7 @@ export function getWebviewHtml(
         cmdToggle.style.cssText = 'cursor:pointer;display:inline-flex;align-items:center;gap:4px;';
         cmdToggle.innerHTML = '<span>Ran ' + escapeHtml(step.command) + '</span><svg class="cmd-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
         const logPre = document.createElement('pre');
-        logPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;';
+        logPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:6px 0 2px;max-height:160px;overflow:auto;font-size:11px;line-height:1.45;white-space:pre-wrap;';
         logPre.textContent = '$ ' + step.command + '\\n' + (step.stdout || '') + (step.stderr ? '\\n' + step.stderr : '');
         cmdToggle.onclick = () => {
           const open = logPre.style.display === 'none';
