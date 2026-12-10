@@ -192,6 +192,11 @@ export function getWebviewHtml(
       font-family: var(--vscode-editor-font-family, monospace);
       font-size: 12px;
     }
+    .msg.assistant code.file-chip {
+      color: #4fc3f7;
+      cursor: pointer;
+    }
+    .msg.assistant code.file-chip:hover { text-decoration: underline; }
     .msg.assistant pre code { background: transparent; padding: 0; }
     .thinking-row {
       display: flex;
@@ -253,6 +258,37 @@ export function getWebviewHtml(
     }
     .gen-img {
       max-width: 100%;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      margin-top: 6px;
+    }
+    .artifact-card {
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-top: 8px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .artifact-card:hover {
+      border-color: rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.045);
+    }
+    .artifact-card-head {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg);
+    }
+    .artifact-card-summary {
+      margin-top: 5px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--muted);
+    }
       border-radius: 8px;
       border: 1px solid var(--border);
       margin: 4px 0;
@@ -368,6 +404,25 @@ export function getWebviewHtml(
       gap: 5px;
     }
     .att-badge span { cursor: pointer; opacity: 0.8; }
+    #snippetHoverBox {
+      position: fixed;
+      z-index: 80;
+      display: none;
+      max-width: 340px;
+      max-height: 200px;
+      overflow: auto;
+      background: #141414;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      font-family: var(--vscode-editor-font-family, monospace);
+      font-size: 11px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      color: var(--fg);
+      pointer-events: none;
+    }
     textarea {
       width: 100%;
       min-height: 28px;
@@ -718,6 +773,8 @@ export function getWebviewHtml(
     </div>
   </div>
 
+  <div id="snippetHoverBox"></div>
+
   <div class="composer-wrap">
     <!-- Add Context Popover (+) -->
     <div id="contextPopover" class="popover">
@@ -956,9 +1013,13 @@ export function getWebviewHtml(
       const codeEl = wrap?.querySelector('code');
       const lang = wrap?.querySelector('.code-block-header span')?.textContent || 'code';
       if (codeEl) {
-        const snippet = '\\n\\x60\\x60\\x60' + lang + '\\n' + (codeEl.textContent || '') + '\\n\\x60\\x60\\x60\\n';
-        promptInput.value += snippet;
-        autoResize();
+        attachments.push({
+          type: 'file',
+          label: '<> Code snippet (' + lang + ')',
+          pathOrUrl: lang + ' snippet',
+          content: codeEl.textContent || ''
+        });
+        renderAttachments();
         promptInput.focus();
       }
     };
@@ -996,7 +1057,14 @@ export function getWebviewHtml(
         if (listMode) { out.push('</' + listMode + '>'); listMode = null; }
       };
       const inlineFmt = (s) => s
-        .replace(/\\x60([^\\x60]+)\\x60/g, '<code>$1</code>')
+        .replace(/\\x60([^\\x60]+)\\x60/g, function (_m, inner) {
+          const isFile = /^[a-zA-Z0-9_.\\\\/-]+\\.[a-zA-Z0-9]{1,8}$/.test(inner.trim()) || /^[a-zA-Z0-9_.-]+\\/[a-zA-Z0-9_.\\\\/-]+$/.test(inner.trim());
+          if (isFile) {
+            const safePath = inner.trim().replace(/\\\\/g, '/').replace(/\\x27/g, '');
+            return '<code class="file-chip" title="Open in VS Code" onclick="vscode.postMessage({type:\\x27openFile\\x27,path:\\x27' + safePath + '\\x27})">' + inner + '</code>';
+          }
+          return '<code>' + inner + '</code>';
+        })
         .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
         .replace(/\\[([^\\]]+)\\]\\((file:\\/\\/\\/[^)]+)\\)/g, function (_m, label, href) {
           const safeHref = href.replace(/\\\\/g, '/').replace(/\\x27/g, '');
@@ -1060,49 +1128,7 @@ export function getWebviewHtml(
           });
           wrap.appendChild(attRow);
         }
-        if (role === 'error') {
-        const raw = String(text || '');
-        let cleanMsg = raw;
-        const jsonIdx = raw.indexOf('{');
-        if (jsonIdx >= 0) {
-          try {
-            const parsed = JSON.parse(raw.slice(jsonIdx));
-            if (parsed && parsed.error && parsed.error.message) {
-              cleanMsg = parsed.error.message;
-            }
-          } catch {
-            // Keep raw message
-          }
-        }
-        const wrap = document.createElement('div');
-        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:flex-start;';
         const div = document.createElement('div');
-        div.className = 'msg error';
-        div.textContent = cleanMsg;
-        const actions = document.createElement('div');
-        actions.style.cssText = 'display:flex;gap:6px;';
-        const copyErrBtn = document.createElement('button');
-        copyErrBtn.className = 'ghost-btn';
-        copyErrBtn.textContent = 'Copy error';
-        copyErrBtn.onclick = () => navigator.clipboard?.writeText(raw);
-        const retryBtn = document.createElement('button');
-        retryBtn.className = 'ghost-btn';
-        retryBtn.textContent = 'Retry';
-        retryBtn.onclick = () => {
-          wrap.remove();
-          setBusyState(true);
-          showThinking();
-          vscode.postMessage({ type: 'retryLastTurn' });
-        };
-        actions.appendChild(copyErrBtn);
-        actions.appendChild(retryBtn);
-        wrap.appendChild(div);
-        wrap.appendChild(actions);
-        messagesEl.appendChild(wrap);
-        messagesEl.scrollTop = messagesEl.scrollHeight;
-        return div;
-      }
-      const div = document.createElement('div');
         div.className = 'msg user';
         div.style.maxWidth = '100%';
         div.textContent = text;
@@ -1192,48 +1218,6 @@ export function getWebviewHtml(
     }
 
     function addToolCard(text) {
-      if (role === 'error') {
-        const raw = String(text || '');
-        let cleanMsg = raw;
-        const jsonIdx = raw.indexOf('{');
-        if (jsonIdx >= 0) {
-          try {
-            const parsed = JSON.parse(raw.slice(jsonIdx));
-            if (parsed && parsed.error && parsed.error.message) {
-              cleanMsg = parsed.error.message;
-            }
-          } catch {
-            // Keep raw message
-          }
-        }
-        const wrap = document.createElement('div');
-        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:flex-start;';
-        const div = document.createElement('div');
-        div.className = 'msg error';
-        div.textContent = cleanMsg;
-        const actions = document.createElement('div');
-        actions.style.cssText = 'display:flex;gap:6px;';
-        const copyErrBtn = document.createElement('button');
-        copyErrBtn.className = 'ghost-btn';
-        copyErrBtn.textContent = 'Copy error';
-        copyErrBtn.onclick = () => navigator.clipboard?.writeText(raw);
-        const retryBtn = document.createElement('button');
-        retryBtn.className = 'ghost-btn';
-        retryBtn.textContent = 'Retry';
-        retryBtn.onclick = () => {
-          wrap.remove();
-          setBusyState(true);
-          showThinking();
-          vscode.postMessage({ type: 'retryLastTurn' });
-        };
-        actions.appendChild(copyErrBtn);
-        actions.appendChild(retryBtn);
-        wrap.appendChild(div);
-        wrap.appendChild(actions);
-        messagesEl.appendChild(wrap);
-        messagesEl.scrollTop = messagesEl.scrollHeight;
-        return div;
-      }
       const div = document.createElement('div');
       div.className = 'tool-card';
       div.textContent = text;
@@ -1241,16 +1225,32 @@ export function getWebviewHtml(
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
+    const snippetHoverBox = document.getElementById('snippetHoverBox');
+
     function renderAttachments() {
       attachmentsEl.innerHTML = '';
       attachments.forEach((att, idx) => {
         const badge = document.createElement('div');
         badge.className = 'att-badge';
-        badge.innerHTML = att.label + ' <span data-idx="' + idx + '">✕</span>';
-        badge.querySelector('span').onclick = () => {
+        badge.innerHTML = escapeHtml(att.label) + ' <span data-idx="' + idx + '">✕</span>';
+        badge.querySelector('span').onclick = (e) => {
+          e.stopPropagation();
+          snippetHoverBox.style.display = 'none';
           attachments.splice(idx, 1);
           renderAttachments();
         };
+        if (att.content) {
+          badge.onmouseenter = () => {
+            const rect = badge.getBoundingClientRect();
+            snippetHoverBox.textContent = String(att.content).slice(0, 1500);
+            snippetHoverBox.style.display = 'block';
+            snippetHoverBox.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 350)) + 'px';
+            snippetHoverBox.style.bottom = (window.innerHeight - rect.top + 6) + 'px';
+          };
+          badge.onmouseleave = () => {
+            snippetHoverBox.style.display = 'none';
+          };
+        }
         attachmentsEl.appendChild(badge);
       });
     }
@@ -1626,6 +1626,26 @@ export function getWebviewHtml(
         messagesEl.appendChild(card);
       }
 
+      const artifacts = (steps || []).filter((st) => st && st.artifact && st.artifact.path).map((st) => st.artifact);
+      artifacts.forEach((art) => {
+        const aCard = document.createElement('div');
+        aCard.className = 'artifact-card';
+        const head = document.createElement('div');
+        head.className = 'artifact-card-head';
+        head.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;opacity:0.85;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>' +
+          '<span>' + escapeHtml(art.title || art.filename || 'Artifact') + '</span>';
+        aCard.appendChild(head);
+        if (art.summary) {
+          const sum = document.createElement('div');
+          sum.className = 'artifact-card-summary';
+          sum.textContent = art.summary;
+          aCard.appendChild(sum);
+        }
+        aCard.onclick = () => vscode.postMessage({ type: 'openFile', path: art.path });
+        messagesEl.appendChild(aCard);
+      });
+
       const foot = document.createElement('div');
       foot.style.cssText = 'display:flex;align-items:center;gap:8px;margin:4px 0 8px;color:var(--muted);font-size:11px;';
       const copyBtn = document.createElement('button');
@@ -1672,6 +1692,16 @@ export function getWebviewHtml(
       block.appendChild(toggle);
       block.appendChild(stepsEl);
       messagesEl.appendChild(block);
+      if (hasSteps) {
+        workMeta.steps.forEach((st) => {
+          if (st && st.imageUri) {
+            const img = document.createElement('img');
+            img.className = 'gen-img';
+            img.src = st.imageUri;
+            messagesEl.appendChild(img);
+          }
+        });
+      }
     }
 
     function removeThinking() {
@@ -1885,7 +1915,8 @@ export function getWebviewHtml(
       artF.forEach((a) => {
         const row = document.createElement('div');
         row.className = 'sp-row';
-        row.textContent = '📄 ' + a.filename;
+        const isImg = /\\.(png|jpe?g|webp|gif|svg)$/i.test(a.filename || '');
+        row.textContent = (isImg ? '🖼 ' : '📄 ') + a.filename;
         row.onclick = () => vscode.postMessage({ type: 'openFile', path: a.path });
         artList.appendChild(row);
       });
@@ -2041,6 +2072,10 @@ export function getWebviewHtml(
           }
           updateWelcome(Boolean(msg.hasKey));
           if (msg.currentConvId) currentConvId = msg.currentConvId;
+          if (Array.isArray(msg.artifacts)) {
+            spArtifacts = msg.artifacts;
+            renderRightPanel();
+          }
           if (msg.conversations) renderConversations(msg.conversations);
           if (msg.model) {
             currentModel = msg.model;
@@ -2089,49 +2124,7 @@ export function getWebviewHtml(
             return;
           }
           msg.items.forEach((item) => {
-            if (role === 'error') {
-        const raw = String(text || '');
-        let cleanMsg = raw;
-        const jsonIdx = raw.indexOf('{');
-        if (jsonIdx >= 0) {
-          try {
-            const parsed = JSON.parse(raw.slice(jsonIdx));
-            if (parsed && parsed.error && parsed.error.message) {
-              cleanMsg = parsed.error.message;
-            }
-          } catch {
-            // Keep raw message
-          }
-        }
-        const wrap = document.createElement('div');
-        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:flex-start;';
-        const div = document.createElement('div');
-        div.className = 'msg error';
-        div.textContent = cleanMsg;
-        const actions = document.createElement('div');
-        actions.style.cssText = 'display:flex;gap:6px;';
-        const copyErrBtn = document.createElement('button');
-        copyErrBtn.className = 'ghost-btn';
-        copyErrBtn.textContent = 'Copy error';
-        copyErrBtn.onclick = () => navigator.clipboard?.writeText(raw);
-        const retryBtn = document.createElement('button');
-        retryBtn.className = 'ghost-btn';
-        retryBtn.textContent = 'Retry';
-        retryBtn.onclick = () => {
-          wrap.remove();
-          setBusyState(true);
-          showThinking();
-          vscode.postMessage({ type: 'retryLastTurn' });
-        };
-        actions.appendChild(copyErrBtn);
-        actions.appendChild(retryBtn);
-        wrap.appendChild(div);
-        wrap.appendChild(actions);
-        messagesEl.appendChild(wrap);
-        messagesEl.scrollTop = messagesEl.scrollHeight;
-        return div;
-      }
-      const div = document.createElement('div');
+            const div = document.createElement('div');
             div.className = 'popover-item';
             div.innerHTML = '<span>@' + item.label + '</span><span style="opacity:0.6">' + item.kind + '</span>';
             div.onclick = () => {
@@ -2154,6 +2147,8 @@ export function getWebviewHtml(
           else if (msg.name === 'run_command') workStatusText = 'Running ' + String(args.command || '').slice(0, 28) + '...';
           else if (msg.name === 'browser_fetch') workStatusText = 'Fetching URL...';
           else if (msg.name === 'generate_image') workStatusText = 'Generating image...';
+          else if (msg.name === 'write_artifact') workStatusText = 'Writing ' + shortPath(args.filename || 'artifact') + '...';
+          else if (msg.name === 'list_artifacts') workStatusText = 'Listing artifacts...';
           else if (msg.name === 'invoke_subagent') workStatusText = 'Running subagent (' + (args.role || 'helper') + ')...';
           else if (msg.name === 'call_mcp_tool') workStatusText = 'Calling MCP (' + (args.toolName || '') + ')...';
           else workStatusText = 'Running ' + msg.name + '...';
@@ -2232,12 +2227,30 @@ export function getWebviewHtml(
           } else if (msg.name === 'write_artifact' && msg.result && msg.result.success) {
             const ap = String(msg.result.path || '');
             const fn = String(msg.result.filename || ap.split(/[\\\\/]/).pop() || 'artifact.md');
-            spArtifacts.unshift({ filename: fn, path: ap });
+            const artTitle = String(msg.result.title || fn);
+            const artSummary = String(msg.result.summary || '');
+            if (!spArtifacts.some((a) => a.path === ap)) {
+              spArtifacts.unshift({ filename: fn, path: ap });
+              if (rightSidePanel.classList.contains('visible')) renderRightPanel();
+            }
             appendLiveStep({
               type: 'detail',
               filePath: ap,
               title: 'Created Artifact: ' + fn,
-              detail: 'Stored in conversation artifacts: ' + ap
+              detail: 'Stored in conversation artifacts: ' + ap,
+              artifact: {
+                filename: fn,
+                path: ap,
+                title: artTitle,
+                summary: artSummary
+              }
+            });
+          } else if (msg.name === 'list_artifacts' && msg.result) {
+            const arts = msg.result.artifacts || [];
+            appendLiveStep({
+              type: 'detail',
+              title: 'Listed conversation artifacts (' + arts.length + ' items)',
+              detail: arts.map((a) => a.filename).join('\\n') || '(empty)'
             });
           } else if (msg.name === 'generate_image' && msg.result && msg.result.success && msg.result.imageDataUrl) {
             const gp = String(msg.result.path || '');
@@ -2247,7 +2260,9 @@ export function getWebviewHtml(
               role: 'Image Generator (Nano Banana)',
               messages: [{ role: 'assistant', text: 'Generated image saved to: ' + gp }]
             });
-            spArtifacts.unshift({ filename: gName, path: gp });
+            if (!spArtifacts.some((a) => a.path === gp)) {
+              spArtifacts.unshift({ filename: gName, path: gp });
+            }
             if (rightSidePanel.classList.contains('visible')) renderRightPanel();
             appendLiveStep({
               type: 'detail',
@@ -2339,6 +2354,10 @@ export function getWebviewHtml(
         case 'titleUpdated':
           if (msg.title) headerTitle.textContent = msg.title;
           break;
+        case 'artifactsUpdated':
+          spArtifacts = Array.isArray(msg.artifacts) ? msg.artifacts : [];
+          renderRightPanel();
+          break;
         case 'conversationLoaded':
           currentConvId = msg.id;
           if (msg.title) headerTitle.textContent = msg.title;
@@ -2346,7 +2365,7 @@ export function getWebviewHtml(
           userMsgCounter = 0;
           spSubagents = [];
           spTasks = [];
-          spArtifacts = [];
+          spArtifacts = Array.isArray(msg.artifacts) ? msg.artifacts : [];
           renderRightPanel();
           (msg.messages || []).forEach((m) => {
             if (m.role === 'assistant' && m.workMeta) {
