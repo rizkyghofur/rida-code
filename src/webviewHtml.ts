@@ -488,7 +488,7 @@ export function getWebviewHtml(
       top: 0;
       left: 0;
       bottom: 0;
-      width: 245px;
+      width: 100%;
       background: #181818;
       border-right: 1px solid var(--border);
       z-index: 50;
