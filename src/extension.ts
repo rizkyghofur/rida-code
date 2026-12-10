@@ -49,6 +49,12 @@ export function activate(context: vscode.ExtensionContext) {
       provider.notifyApiKeyStatus(hasKey);
     })
   );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('ridaCode.refreshGeneralSettings', (general: unknown) => {
+      provider.notifyGeneralSettings(general);
+    })
+  );
 }
 
 export function deactivate() {}

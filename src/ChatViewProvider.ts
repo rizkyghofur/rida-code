@@ -88,6 +88,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             hasKey,
             model,
             pcName: os.hostname(),
+            general: getGeneralSettings(this.context),
             conversations,
             currentConvId: this.currentConvId,
           });
@@ -503,6 +504,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  public notifyGeneralSettings(general: unknown): void {
+    this.view?.webview.postMessage({ type: "generalSettings", general });
+  }
+
   public notifyApiKeyStatus(hasKey: boolean): void {
     this.view?.webview.postMessage({
       type: "apiKeyStatus",
@@ -733,9 +738,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       const rel = token.slice(1);
       if (rel === "browser" || rel === "terminal") continue;
       const abs = path.isAbsolute(rel) ? rel : path.resolve(root, rel);
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        const content = await this.safeReadFile(abs);
-        ctxBlocks.push(`[Mentioned file: ${rel}]\n${content}`);
+      if (fs.existsSync(abs)) {
+        const st = fs.statSync(abs);
+        if (st.isFile()) {
+          const content = await this.safeReadFile(abs);
+          ctxBlocks.push(`[Mentioned file: ${rel}]\n${content}`);
+        } else if (st.isDirectory()) {
+          const summary = await this.summarizeFolder(abs);
+          ctxBlocks.push(`[Mentioned folder: ${rel}]\n${summary}`);
+        }
       }
     }
 
@@ -829,7 +840,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           onToolCall: (name, args) => {
             if (name === "run_command") {
               lastCmd = String(args.command || "");
-            } else if (name === "read_file" || name === "list_dir" || name === "browser_fetch" || name === "invoke_subagent" || name === "call_mcp_tool") {
+            } else if (name === "read_file" || name === "list_dir" || name === "grep_search" || name === "browser_fetch" || name === "invoke_subagent" || name === "call_mcp_tool") {
               lastCmd = JSON.stringify(args || {});
             }
             this.view?.webview.postMessage({ type: "toolCall", name, args });
@@ -844,6 +855,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                 type: "detail",
                 title: `Listed ${path.basename(dirPath) || dirPath} (${items.length} items)`,
                 detail: items.map((i) => (i.type === "dir" ? `${i.name}/` : i.name)).join("\n") || "(empty)"
+              });
+            } else if (name === "grep_search") {
+              const ms = (res.matches as Array<{ file: string; line: number; text: string }>) || [];
+              turnSteps.push({
+                type: "detail",
+                title: `Searched "${String(res.pattern || "")}" (${ms.length} matches)`,
+                detail: ms.map((m) => `${m.file}:${m.line}: ${m.text}`).join("\n") || "(no matches)"
               });
             } else if (name === "read_file") {
               const fp = String(res.path || "");

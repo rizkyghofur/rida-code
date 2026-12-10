@@ -55,6 +55,7 @@ export class SettingsPanel {
           const updated: GeneralSettings = { ...current, ...msg.patch };
           await saveGeneralSettings(this.context, updated);
           this.sendState(data, updated, getNotificationSettings(this.context));
+          await vscode.commands.executeCommand('ridaCode.refreshGeneralSettings', updated);
           break;
         }
 
