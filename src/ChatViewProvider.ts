@@ -710,14 +710,46 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       .getConfiguration("ridaCode")
       .get<string>("model", "gemini-2.5-flash");
     let fullPrompt = text;
+    if (/^\/fix\b/i.test(text)) {
+      fullPrompt = `[Intent: Find and fix bugs minimally while preserving existing behavior]\n${text}`;
+    } else if (/^\/explain\b/i.test(text)) {
+      fullPrompt = `[Intent: Explain the referenced code or file clearly and concisely]\n${text}`;
+    } else if (/^\/test\b/i.test(text)) {
+      fullPrompt = `[Intent: Write or run focused unit tests for the target code]\n${text}`;
+    } else if (/^\/review\b/i.test(text)) {
+      fullPrompt = `[Intent: Review code for bugs, edge cases, and readability]\n${text}`;
+    }
+
     const userParts: Array<{
       text?: string;
       inlineData?: { mimeType: string; data: string };
       fileData?: { mimeType: string; fileUri: string };
     }> = [];
 
+    const ctxBlocks: string[] = [];
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
+    const mentionMatches = text.match(/@([\w./\\-]+)/g) || [];
+    for (const token of mentionMatches.slice(0, 5)) {
+      const rel = token.slice(1);
+      if (rel === "browser" || rel === "terminal") continue;
+      const abs = path.isAbsolute(rel) ? rel : path.resolve(root, rel);
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        const content = await this.safeReadFile(abs);
+        ctxBlocks.push(`[Mentioned file: ${rel}]\n${content}`);
+      }
+    }
+
+    const editor = vscode.window.activeTextEditor;
+    if (editor && editor.document.uri.scheme === "file") {
+      const selText = editor.document.getText(editor.selection).slice(0, 4000);
+      const activeRel = path.relative(root, editor.document.fileName).replace(/\\/g, "/");
+      ctxBlocks.push(
+        `[Active Editor: ${activeRel} (line ${editor.selection.active.line + 1})]` +
+          (selText ? `\nSelected code:\n${selText}` : ""),
+      );
+    }
+
     if (attachments.length > 0) {
-      const ctxBlocks: string[] = [];
       for (const att of attachments) {
         if (att.mimeType && att.base64Data) {
           const byteLen = Buffer.byteLength(att.base64Data, "base64");
@@ -745,9 +777,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           );
         }
       }
-      if (ctxBlocks.length > 0) {
-        fullPrompt = `${text}\n\n--- Context ---\n${ctxBlocks.join("\n\n")}`;
-      }
+    }
+    if (ctxBlocks.length > 0) {
+      fullPrompt = `${fullPrompt}\n\n--- Context ---\n${ctxBlocks.join("\n\n")}`;
     }
 
     const savedAttachments: SavedAttachmentRef[] = attachments.map((a) => ({
