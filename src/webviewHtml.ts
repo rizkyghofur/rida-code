@@ -172,7 +172,7 @@ export function getWebviewHtml(
       display: flex;
       align-items: center;
       gap: 6px;
-      font-size: 12px;
+      font-size: 13px;
       color: var(--muted);
       padding: 4px 2px;
       animation: pulseText 1.4s ease-in-out infinite;
@@ -182,7 +182,7 @@ export function getWebviewHtml(
       50% { opacity: 1; }
     }
     .worked-block {
-      font-size: 12px;
+      font-size: 13px;
       color: var(--muted);
       padding: 2px 2px 4px;
     }
@@ -192,7 +192,7 @@ export function getWebviewHtml(
       color: var(--muted);
       cursor: pointer;
       padding: 2px 0;
-      font-size: 12px;
+      font-size: 13px;
       font-family: inherit;
       display: inline-flex;
       align-items: center;
