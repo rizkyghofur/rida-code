@@ -535,6 +535,53 @@ export function getWebviewHtml(
     .conv-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
     .conv-time { font-size: 12px; color: var(--muted); margin-left: 8px; }
     .drawer-footer { padding: 10px; border-top: 1px solid var(--border); }
+    #rightSidePanel {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      background: #181818;
+      z-index: 55;
+      display: none;
+      flex-direction: column;
+    }
+    #rightSidePanel.visible { display: flex; }
+    .sp-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .sp-section-title {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+      margin: 12px 0 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .sp-count {
+      background: rgba(255, 255, 255, 0.08);
+      padding: 0 6px;
+      border-radius: 10px;
+      font-size: 10px;
+    }
+    .sp-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--fg);
+    }
+    .sp-row:hover { background: var(--hover); }
     #moreMenu {
       position: fixed;
       top: 34px;
@@ -566,6 +613,35 @@ export function getWebviewHtml(
     </div>
   </div>
 
+  <div id="rightSidePanel">
+    <div class="sp-header">
+      <span id="spTitle">Side Panel</span>
+      <div style="display:flex;gap:4px;">
+        <button class="ghost-btn" id="btnSpOverview" style="display:none;font-size:11px;">All</button>
+        <button class="ghost-btn" id="btnCloseRightPanel" title="Close">✕</button>
+      </div>
+    </div>
+    <div id="spOverview" style="flex:1;overflow-y:auto;padding:10px 12px;">
+      <input id="spSearchInput" placeholder="Search subagents, tasks, artifacts..." style="width:100%;background:var(--card-bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;outline:none;margin-bottom:8px;" />
+      <div class="sp-row" id="btnSideQuestion" style="border:1px solid var(--border);margin-bottom:8px;">
+        <span>+ Side Question</span>
+      </div>
+      <div class="sp-section-title">Subagents <span class="sp-count" id="spSubCount">0</span></div>
+      <div id="spSubList"></div>
+      <div class="sp-section-title">Background Tasks <span class="sp-count" id="spTaskCount">0</span></div>
+      <div id="spTaskList"></div>
+      <div class="sp-section-title">Artifacts <span class="sp-count" id="spArtCount">0</span></div>
+      <div id="spArtList"></div>
+    </div>
+    <div id="spDetail" style="display:none;flex:1;flex-direction:column;overflow:hidden;">
+      <div id="spDetailMessages" style="flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;"></div>
+      <div style="padding:8px 10px;border-top:1px solid var(--border);display:flex;gap:6px;">
+        <input id="spSubInput" placeholder="Message subagent..." style="flex:1;background:var(--card-bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;outline:none;" />
+        <button class="send-circle" id="btnSpSend" title="Send to subagent">→</button>
+      </div>
+    </div>
+  </div>
+
   <header>
     <div class="header-left">
       <button class="ghost-btn" id="btnOpenDrawer" title="Conversations" style="padding:4px;">
@@ -579,6 +655,9 @@ export function getWebviewHtml(
     <div class="header-actions">
       <button id="btnSettings" title="More Actions">⋮</button>
       <button id="btnClear" title="New Conversation">+</button>
+      <button id="btnRightPanel" title="Subagents & Tasks Panel">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+      </button>
     </div>
   </header>
 
@@ -1649,6 +1728,123 @@ export function getWebviewHtml(
       }
     });
 
+    const rightSidePanel = document.getElementById('rightSidePanel');
+    const spOverview = document.getElementById('spOverview');
+    const spDetail = document.getElementById('spDetail');
+    const spDetailMessages = document.getElementById('spDetailMessages');
+    const spTitle = document.getElementById('spTitle');
+    const btnSpOverview = document.getElementById('btnSpOverview');
+    const spSearchInput = document.getElementById('spSearchInput');
+    let spSubagents = [];
+    let spTasks = [];
+    let spArtifacts = [];
+    let activeSubagentId = '';
+
+    function renderRightPanel() {
+      const q = (spSearchInput.value || '').toLowerCase();
+      const subF = spSubagents.filter((s) => !q || s.role.toLowerCase().includes(q));
+      const taskF = spTasks.filter((t) => !q || t.command.toLowerCase().includes(q));
+      const artF = spArtifacts.filter((a) => !q || a.filename.toLowerCase().includes(q));
+      document.getElementById('spSubCount').textContent = String(subF.length);
+      document.getElementById('spTaskCount').textContent = String(taskF.length);
+      document.getElementById('spArtCount').textContent = String(artF.length);
+
+      const subList = document.getElementById('spSubList');
+      subList.innerHTML = '';
+      subF.forEach((s) => {
+        const row = document.createElement('div');
+        row.className = 'sp-row';
+        row.textContent = '✓ ' + s.role;
+        row.onclick = () => openSubagentDetail(s.id);
+        subList.appendChild(row);
+      });
+
+      const taskList = document.getElementById('spTaskList');
+      taskList.innerHTML = '';
+      taskF.forEach((t) => {
+        const row = document.createElement('div');
+        row.className = 'sp-row';
+        row.textContent = '>_ ' + t.command;
+        row.onclick = () => {
+          spTitle.textContent = t.command;
+          btnSpOverview.style.display = 'inline-block';
+          spOverview.style.display = 'none';
+          spDetail.style.display = 'flex';
+          spDetailMessages.innerHTML = '';
+          const pre = document.createElement('pre');
+          pre.style.cssText = 'background:#111;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11px;white-space:pre-wrap;';
+          pre.textContent = '$ ' + t.command + '\\n' + (t.stdout || '') + (t.stderr ? '\\n' + t.stderr : '');
+          spDetailMessages.appendChild(pre);
+        };
+        taskList.appendChild(row);
+      });
+
+      const artList = document.getElementById('spArtList');
+      artList.innerHTML = '';
+      artF.forEach((a) => {
+        const row = document.createElement('div');
+        row.className = 'sp-row';
+        row.textContent = '📄 ' + a.filename;
+        row.onclick = () => vscode.postMessage({ type: 'openFile', path: a.path });
+        artList.appendChild(row);
+      });
+    }
+
+    function openSubagentDetail(id) {
+      const sub = spSubagents.find((s) => s.id === id);
+      if (!sub) return;
+      activeSubagentId = id;
+      spTitle.textContent = sub.role;
+      btnSpOverview.style.display = 'inline-block';
+      spOverview.style.display = 'none';
+      spDetail.style.display = 'flex';
+      spDetailMessages.innerHTML = '';
+      sub.messages.forEach((m) => {
+        const d = document.createElement('div');
+        d.className = 'msg ' + m.role;
+        if (m.role === 'assistant') d.innerHTML = renderMarkdown(m.text);
+        else d.textContent = m.text;
+        spDetailMessages.appendChild(d);
+      });
+    }
+
+    document.getElementById('btnRightPanel').onclick = () => {
+      renderRightPanel();
+      rightSidePanel.classList.add('visible');
+    };
+    document.getElementById('btnCloseRightPanel').onclick = () => rightSidePanel.classList.remove('visible');
+    btnSpOverview.onclick = () => {
+      spTitle.textContent = 'Side Panel';
+      btnSpOverview.style.display = 'none';
+      spDetail.style.display = 'none';
+      spOverview.style.display = 'block';
+    };
+    spSearchInput.oninput = renderRightPanel;
+    document.getElementById('btnSideQuestion').onclick = () => {
+      const id = 'sub-' + Date.now();
+      spSubagents.unshift({ id, role: 'Side Question', messages: [] });
+      renderRightPanel();
+      openSubagentDetail(id);
+      document.getElementById('spSubInput').focus();
+    };
+    document.getElementById('spSubInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        document.getElementById('btnSpSend').click();
+      }
+    });
+    document.getElementById('btnSpSend').onclick = () => {
+      const inp = document.getElementById('spSubInput');
+      const txt = inp.value.trim();
+      if (!txt || !activeSubagentId) return;
+      const sub = spSubagents.find((s) => s.id === activeSubagentId);
+      if (!sub) return;
+      inp.value = '';
+      sub.messages.push({ role: 'user', text: txt });
+      openSubagentDetail(activeSubagentId);
+      vscode.postMessage({ type: 'messageSubagent', id: activeSubagentId, role: sub.role, text: txt, history: sub.messages });
+    };
+
     const moreMenu = document.getElementById('moreMenu');
     document.getElementById('btnSettings').onclick = (e) => {
       e.stopPropagation();
@@ -1726,6 +1922,16 @@ export function getWebviewHtml(
             promptInput.focus();
           }
           break;
+        case 'subagentReply': {
+          const sub = spSubagents.find((s) => s.id === msg.id);
+          if (sub) {
+            sub.messages.push({ role: 'assistant', text: msg.reply });
+            if (activeSubagentId === msg.id && spDetail.style.display === 'flex') {
+              openSubagentDetail(msg.id);
+            }
+          }
+          break;
+        }
         case 'init':
           if (msg.pcName) pcName = msg.pcName;
           updateWelcome(Boolean(msg.hasKey));
@@ -1856,6 +2062,7 @@ export function getWebviewHtml(
         }
         case 'toolResult':
           if (msg.name === 'run_command' && msg.result) {
+            spTasks.unshift({ command: lastCommandText, stdout: msg.result.stdout || '', stderr: msg.result.stderr || '' });
             appendLiveStep({
               type: 'command',
               command: lastCommandText,
@@ -1886,21 +2093,27 @@ export function getWebviewHtml(
               title: 'Fetched ' + String(msg.result.url || ''),
               detail: String(msg.result.text || '').slice(0, 1500)
             });
-          } else if (msg.name === 'invoke_subagent' && msg.result) {
-            appendLiveStep({
-              type: 'detail',
-              title: 'Subagent (' + String(msg.result.role || 'helper') + ')',
-              detail: String(msg.result.reply || msg.result.error || '').slice(0, 1500)
-            });
           } else if (msg.name === 'call_mcp_tool' && msg.result) {
             appendLiveStep({
               type: 'detail',
               title: 'Called MCP tool',
               detail: JSON.stringify(msg.result, null, 2).slice(0, 1500)
             });
+          } else if (msg.name === 'invoke_subagent' && msg.result) {
+            spSubagents.unshift({
+              id: 'sub-' + Date.now(),
+              role: String(msg.result.role || 'helper'),
+              messages: [{ role: 'assistant', text: String(msg.result.reply || msg.result.error || '') }]
+            });
+            appendLiveStep({
+              type: 'detail',
+              title: 'Subagent (' + String(msg.result.role || 'helper') + ')',
+              detail: String(msg.result.reply || msg.result.error || '').slice(0, 1500)
+            });
           } else if (msg.name === 'write_artifact' && msg.result && msg.result.success) {
             const ap = String(msg.result.path || '');
             const fn = String(msg.result.filename || ap.split(/[\\\\/]/).pop() || 'artifact.md');
+            spArtifacts.unshift({ filename: fn, path: ap });
             appendLiveStep({
               type: 'detail',
               filePath: ap,
@@ -2004,6 +2217,10 @@ export function getWebviewHtml(
           if (msg.title) headerTitle.textContent = msg.title;
           messagesEl.innerHTML = '';
           userMsgCounter = 0;
+          spSubagents = [];
+          spTasks = [];
+          spArtifacts = [];
+          renderRightPanel();
           (msg.messages || []).forEach((m) => {
             if (m.role === 'assistant' && m.workMeta) {
               renderSavedWorkMeta(m.workMeta);
@@ -2018,6 +2235,10 @@ export function getWebviewHtml(
           if (msg.currentConvId) currentConvId = msg.currentConvId;
           messagesEl.innerHTML = '';
           userMsgCounter = 0;
+          spSubagents = [];
+          spTasks = [];
+          spArtifacts = [];
+          renderRightPanel();
           if (welcomeScreen) {
             welcomeScreen.style.display = 'flex';
             messagesEl.appendChild(welcomeScreen);
