@@ -122,6 +122,32 @@ export function getWebviewHtml(
       padding: 4px 2px;
       align-self: flex-start;
       max-width: 100%;
+      white-space: normal;
+      line-height: 1.55;
+    }
+    .msg.assistant h2, .msg.assistant h3, .msg.assistant h4, .msg.assistant .md-section {
+      margin: 18px 0 6px;
+      font-weight: 600;
+    }
+    .msg.assistant h2:first-child, .msg.assistant h3:first-child, .msg.assistant h4:first-child, .msg.assistant .md-section:first-child {
+      margin-top: 2px;
+    }
+    .msg.assistant p { margin: 0 0 8px; }
+    .msg.assistant p:last-child { margin-bottom: 0; }
+    .msg.assistant ul, .msg.assistant ol { margin: 12px 0 8px; padding-left: 20px; }
+    .msg.assistant li { margin: 6px 0; }
+    .code-block-wrap {
+      background: #141414;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin: 8px 0 14px;
+      overflow: hidden;
+    }
+    .msg.assistant blockquote {
+      margin: 6px 0;
+      padding: 4px 10px;
+      border-left: 3px solid var(--border);
+      color: var(--muted);
     }
     .user-msg-wrap {
       display: flex;
@@ -137,13 +163,6 @@ export function getWebviewHtml(
       opacity: 0.85;
     }
     .user-msg-wrap:hover .user-msg-actions { opacity: 1; }
-    .code-block-wrap {
-      background: #141414;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      margin: 8px 0;
-      overflow: hidden;
-    }
     .code-block-header {
       display: flex;
       align-items: center;
@@ -949,12 +968,13 @@ export function getWebviewHtml(
     }
 
     function renderMarkdown(text) {
-      let html = escapeHtml(text || '');
-      html = html.replace(/\\x60\\x60\\x60([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\\x60\\x60\\x60/g, function (_m, lang, code) {
+      const codeBlocks = [];
+      let raw = escapeHtml(text || '').replace(/\\r\\n/g, '\\n');
+      raw = raw.replace(/\\x60\\x60\\x60([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\\x60\\x60\\x60/g, function (_m, lang, code) {
         const label = lang || 'code';
         const mentionSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>';
         const copySvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-        return '<div class="code-block-wrap">' +
+        const blockHtml = '<div class="code-block-wrap">' +
           '<div class="code-block-header">' +
             '<span>' + label + '</span>' +
             '<div class="code-block-actions">' +
@@ -962,21 +982,55 @@ export function getWebviewHtml(
               '<button class="ghost-btn" title="Copy code" onclick="copyCodeBlock(this)">' + copySvg + '</button>' +
             '</div>' +
           '</div>' +
-          '<pre><code>' + code + '</code></pre>' +
+          '<pre><code>' + code.trim() + '</code></pre>' +
         '</div>';
+        const token = '@@CODEBLOCK_' + codeBlocks.length + '@@';
+        codeBlocks.push(blockHtml);
+        return '\\n' + token + '\\n';
       });
-      html = html.replace(/\\x60([^\\x60]+)\\x60/g, '<code>$1</code>');
-      html = html.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
-      html = html.replace(/^### (.+)$/gm, '<div style="font-weight:600;font-size:13px;margin:6px 0 2px;">$1</div>');
-      html = html.replace(/^## (.+)$/gm, '<div style="font-weight:600;font-size:14px;margin:8px 0 3px;">$1</div>');
-      html = html.replace(/^# (.+)$/gm, '<div style="font-weight:600;font-size:15px;margin:8px 0 4px;">$1</div>');
-      html = html.replace(/\\[([^\\]]+)\\]\\((file:\\/\\/\\/[^)]+)\\)/g, function (_m, label, href) {
-        const safeHref = href.replace(/\\\\/g, '/').replace(/\\x27/g, '');
-        return '<a href="#" style="color:#4fc3f7;text-decoration:none;" onclick="vscode.postMessage({type:\\x27openFile\\x27,path:\\x27' + safeHref + '\\x27});return false;">' + label + '</a>';
-      });
-      html = html.replace(/^[-*] (.+)$/gm, '<div style="padding-left:12px;">• $1</div>');
-      html = html.replace(/^([0-9]+)\\. (.+)$/gm, '<div style="padding-left:12px;">$1. $2</div>');
-      return html;
+
+      const lines = raw.split('\\n');
+      const out = [];
+      let listMode = null;
+      const closeList = () => {
+        if (listMode) { out.push('</' + listMode + '>'); listMode = null; }
+      };
+      const inlineFmt = (s) => s
+        .replace(/\\x60([^\\x60]+)\\x60/g, '<code>$1</code>')
+        .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
+        .replace(/\\[([^\\]]+)\\]\\((file:\\/\\/\\/[^)]+)\\)/g, function (_m, label, href) {
+          const safeHref = href.replace(/\\\\/g, '/').replace(/\\x27/g, '');
+          return '<a href="#" style="color:#4fc3f7;text-decoration:none;" onclick="vscode.postMessage({type:\\x27openFile\\x27,path:\\x27' + safeHref + '\\x27});return false;">' + label + '</a>';
+        });
+
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t) { closeList(); continue; }
+        const cbMatch = t.match(/^@@CODEBLOCK_([0-9]+)@@$/);
+        if (cbMatch) { closeList(); out.push(codeBlocks[Number(cbMatch[1])]); continue; }
+        if (/^---+$/.test(t)) { closeList(); out.push('<hr style="border:none;border-top:1px solid var(--border);margin:8px 0;"/>'); continue; }
+        if (t.startsWith('### ')) { closeList(); out.push('<h4 style="font-size:13px;">' + inlineFmt(t.slice(4)) + '</h4>'); continue; }
+        if (t.startsWith('## ')) { closeList(); out.push('<h3 style="font-size:14px;">' + inlineFmt(t.slice(3)) + '</h3>'); continue; }
+        if (t.startsWith('# ')) { closeList(); out.push('<h2 style="font-size:15px;">' + inlineFmt(t.slice(2)) + '</h2>'); continue; }
+        if (/^\\*\\*[^*]+\\*\\*:?$/.test(t)) { closeList(); out.push('<div class="md-section">' + inlineFmt(t) + '</div>'); continue; }
+        if (t.startsWith('&gt; ')) { closeList(); out.push('<blockquote>' + inlineFmt(t.slice(5)) + '</blockquote>'); continue; }
+        const ulMatch = t.match(/^[-*] (.+)$/);
+        if (ulMatch) {
+          if (listMode !== 'ul') { closeList(); out.push('<ul>'); listMode = 'ul'; }
+          out.push('<li>' + inlineFmt(ulMatch[1]) + '</li>');
+          continue;
+        }
+        const olMatch = t.match(/^([0-9]+)\\. (.+)$/);
+        if (olMatch) {
+          if (listMode !== 'ol') { closeList(); out.push('<ol start="' + olMatch[1] + '">'); listMode = 'ol'; }
+          out.push('<li>' + inlineFmt(olMatch[2]) + '</li>');
+          continue;
+        }
+        closeList();
+        out.push('<p>' + inlineFmt(t) + '</p>');
+      }
+      closeList();
+      return out.join('');
     }
 
     let streamingEl = null;
@@ -1573,7 +1627,7 @@ export function getWebviewHtml(
       }
 
       const foot = document.createElement('div');
-      foot.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:4px;color:var(--muted);font-size:11px;';
+      foot.style.cssText = 'display:flex;align-items:center;gap:8px;margin:4px 0 8px;color:var(--muted);font-size:11px;';
       const copyBtn = document.createElement('button');
       copyBtn.className = 'ghost-btn';
       copyBtn.title = 'Copy response';
