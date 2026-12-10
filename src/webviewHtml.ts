@@ -851,6 +851,8 @@ export function getWebviewHtml(
     let isRecording = false;
     let currentModel = 'gemini-2.5-flash';
     let currentConvId = '';
+    let sendMessageKey = 'Enter';
+    let queuedMessagesMode = 'Queue';
 
     function formatRelTime(ts) {
       const diff = Math.floor((Date.now() - ts) / 1000);
@@ -1270,6 +1272,11 @@ export function getWebviewHtml(
       closePopovers();
 
       if (isBusy) {
+        if (queuedMessagesMode === 'Send Immediately') {
+          vscode.postMessage({ type: 'stopGeneration' });
+          sendNow(payload);
+          return;
+        }
         messageQueue.push(payload);
         renderQueue();
         return;
@@ -1711,15 +1718,55 @@ export function getWebviewHtml(
     renderModels();
 
     promptInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      const shouldSend =
+        sendMessageKey === 'Ctrl+Enter'
+          ? e.ctrlKey && e.key === 'Enter'
+          : e.key === 'Enter' && !e.shiftKey;
+      if (shouldSend) {
         e.preventDefault();
         dispatchOrQueue();
       }
     });
 
+    const SLASH_ACTIONS = [
+      { cmd: '/fix', desc: 'Find and fix bugs minimally' },
+      { cmd: '/explain', desc: 'Explain selected code or file' },
+      { cmd: '/test', desc: 'Write or run unit tests' },
+      { cmd: '/review', desc: 'Review code for bugs and style' },
+      { cmd: '/clear', desc: 'Start a new conversation' }
+    ];
+
     promptInput.addEventListener('input', () => {
       autoResize();
       const val = promptInput.value;
+      const slashMatch = val.match(/^\\/([a-z]*)$/i);
+      if (slashMatch) {
+        const q = slashMatch[1].toLowerCase();
+        const items = SLASH_ACTIONS.filter((a) => a.cmd.slice(1).includes(q));
+        mentionsPopup.innerHTML = '';
+        if (!items.length) {
+          mentionsPopup.classList.remove('visible');
+          return;
+        }
+        items.forEach((a) => {
+          const div = document.createElement('div');
+          div.className = 'popover-item';
+          div.innerHTML = '<span>' + a.cmd + '</span><span style="opacity:0.6;font-size:11px;">' + a.desc + '</span>';
+          div.onclick = () => {
+            mentionsPopup.classList.remove('visible');
+            if (a.cmd === '/clear') {
+              promptInput.value = '';
+              vscode.postMessage({ type: 'clearChat' });
+            } else {
+              promptInput.value = a.cmd + ' ';
+              promptInput.focus();
+            }
+          };
+          mentionsPopup.appendChild(div);
+        });
+        mentionsPopup.classList.add('visible');
+        return;
+      }
       const match = val.match(/@([\\w./-]*)$/);
       if (match) {
         vscode.postMessage({ type: 'getMentions', query: match[1] });
@@ -1934,6 +1981,10 @@ export function getWebviewHtml(
         }
         case 'init':
           if (msg.pcName) pcName = msg.pcName;
+          if (msg.general) {
+            sendMessageKey = msg.general.sendMessageKey || 'Enter';
+            queuedMessagesMode = msg.general.queuedMessages || 'Queue';
+          }
           updateWelcome(Boolean(msg.hasKey));
           if (msg.currentConvId) currentConvId = msg.currentConvId;
           if (msg.conversations) renderConversations(msg.conversations);
@@ -1962,6 +2013,12 @@ export function getWebviewHtml(
           availableModels = [];
           unavailableReason = msg.reason || 'Set API Key in Settings';
           renderModels();
+          break;
+        case 'generalSettings':
+          if (msg.general) {
+            sendMessageKey = msg.general.sendMessageKey || 'Enter';
+            queuedMessagesMode = msg.general.queuedMessages || 'Queue';
+          }
           break;
         case 'apiKeyStatus':
           if (msg.pcName) pcName = msg.pcName;
@@ -2039,6 +2096,7 @@ export function getWebviewHtml(
           else if (msg.name === 'write_file') workStatusText = 'Writing ' + shortPath(args.path) + '...';
           else if (msg.name === 'edit_file') workStatusText = 'Editing ' + shortPath(args.path) + '...';
           else if (msg.name === 'list_dir') workStatusText = 'Listing ' + (args.path || '.') + '...';
+          else if (msg.name === 'grep_search') workStatusText = 'Searching ' + String(args.pattern || '').slice(0, 24) + '...';
           else if (msg.name === 'run_command') workStatusText = 'Running ' + String(args.command || '').slice(0, 28) + '...';
           else if (msg.name === 'browser_fetch') workStatusText = 'Fetching URL...';
           else if (msg.name === 'generate_image') workStatusText = 'Generating image...';
@@ -2076,6 +2134,13 @@ export function getWebviewHtml(
               type: 'detail',
               title: 'Listed ' + dirName + ' (' + items.length + ' items)',
               detail: items.map((i) => (i.type === 'dir' ? i.name + '/' : i.name)).join('\\n') || '(empty)'
+            });
+          } else if (msg.name === 'grep_search' && msg.result) {
+            const ms = msg.result.matches || [];
+            appendLiveStep({
+              type: 'detail',
+              title: 'Searched "' + String(msg.result.pattern || '') + '" (' + ms.length + ' matches)',
+              detail: ms.map((m) => m.file + ':' + m.line + ': ' + m.text).join('\\n') || '(no matches)'
             });
           } else if (msg.name === 'read_file' && msg.result) {
             const fp = String(msg.result.path || '');
