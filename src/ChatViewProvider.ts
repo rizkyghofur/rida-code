@@ -324,6 +324,40 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           SettingsPanel.show(this.context);
           break;
         }
+        case "messageSubagent": {
+          const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
+          if (!apiKey) {
+            this.view?.webview.postMessage({ type: "subagentReply", id: msg.id, reply: "Gemini API Key is not set." });
+            break;
+          }
+          const model = vscode.workspace.getConfiguration("ridaCode").get<string>("model", "gemini-2.5-flash");
+          const role = String(msg.role || "Assistant");
+          const hist = Array.isArray(msg.history)
+            ? (msg.history as Array<{ role: string; text: string }>).map((m) => ({
+                role: m.role === "assistant" ? "model" : "user",
+                parts: [{ text: String(m.text || "") }]
+              }))
+            : [{ role: "user", parts: [{ text: String(msg.text || "") }] }];
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          try {
+            const res = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: `You are subagent "${role}". Answer concisely and accurately.` }] },
+                contents: hist,
+                generationConfig: { temperature: 0.2 }
+              })
+            });
+            const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+            const reply = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("\n").trim() || "(No response)";
+            this.view?.webview.postMessage({ type: "subagentReply", id: msg.id, reply });
+          } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.view?.webview.postMessage({ type: "subagentReply", id: msg.id, reply: `Error: ${message}` });
+          }
+          break;
+        }
         case "openFile": {
           const target = String(msg.path || "").replace(/^file:\/\/\//i, "");
           if (target) {
