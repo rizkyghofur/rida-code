@@ -14,6 +14,7 @@ export interface GeminiContent {
 }
 
 export interface AgentCallbacks {
+  onChunk?: (text: string) => void;
   onToolCall: (name: string, args: Record<string, unknown>) => void;
   onToolResult: (name: string, result: Record<string, unknown>) => void;
 }
@@ -36,7 +37,7 @@ export async function runGeminiAgentTurn(
   const maxSteps = 10;
 
   for (let step = 0; step < maxSteps; step++) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
 
     const response = await fetch(endpoint, {
       method: 'POST',
@@ -73,11 +74,47 @@ export async function runGeminiAgentTurn(
       throw new Error(`Gemini API ${response.status}: ${errText}`);
     }
 
-    const data = (await response.json()) as {
-      candidates?: Array<{ content?: { parts?: GeminiPart[] } }>;
-    };
+    const parts: GeminiPart[] = [];
+    const reader = response.body?.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
 
-    const parts = data.candidates?.[0]?.content?.parts || [];
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        const lines = sseBuffer.split('\n');
+        sseBuffer = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr || jsonStr === '[DONE]') continue;
+          try {
+            const chunk = JSON.parse(jsonStr) as {
+              candidates?: Array<{ content?: { parts?: GeminiPart[] } }>;
+            };
+            const chunkParts = chunk.candidates?.[0]?.content?.parts || [];
+            for (const p of chunkParts) {
+              if (p.text) {
+                callbacks.onChunk?.(p.text);
+                const last = parts[parts.length - 1];
+                if (last && last.text !== undefined && !last.functionCall) {
+                  last.text += p.text;
+                } else {
+                  parts.push({ text: p.text });
+                }
+              } else if (p.functionCall) {
+                parts.push(p);
+              }
+            }
+          } catch {
+            // Ignore partial JSON
+          }
+        }
+      }
+    }
+
     workingHistory.push({ role: 'model', parts });
 
     const functionCalls = parts.filter((p) => p.functionCall);
@@ -90,7 +127,7 @@ export async function runGeminiAgentTurn(
     for (const part of functionCalls) {
       const fc = part.functionCall!;
       callbacks.onToolCall(fc.name, fc.args || {});
-      const result = await executeTool(fc.name, fc.args || {}, permissionPreset);
+      const result = await executeTool(fc.name, fc.args || {}, permissionPreset, apiKey);
       callbacks.onToolResult(fc.name, result);
       responseParts.push({
         functionResponse: {

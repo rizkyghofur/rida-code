@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { exec } from 'child_process';
 import { promisify } from 'util';
+import { callMcpToolStdio } from './mcpClient';
 
 const execAsync = promisify(exec);
 
@@ -82,6 +83,31 @@ export const GEMINI_TOOLS = [
           },
           required: ['url']
         }
+      },
+      {
+        name: 'generate_image',
+        description: 'Generate an image from a text prompt using Gemini Nano Banana and save it to the workspace.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            prompt: { type: 'STRING', description: 'Detailed image generation prompt.' },
+            outputPath: { type: 'STRING', description: 'Optional relative path to save the PNG image.' }
+          },
+          required: ['prompt']
+        }
+      },
+      {
+        name: 'call_mcp_tool',
+        description: 'Invoke a tool on a configured external MCP stdio server from mcp_config.json.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            serverName: { type: 'STRING', description: 'MCP server name in mcp_config.json.' },
+            toolName: { type: 'STRING', description: 'Tool name to invoke.' },
+            arguments: { type: 'OBJECT', description: 'Tool arguments object.' }
+          },
+          required: ['serverName', 'toolName']
+        }
       }
     ]
   }
@@ -98,7 +124,8 @@ function resolveWorkspacePath(inputPath: string): string {
 export async function executeTool(
   name: string,
   args: Record<string, unknown>,
-  permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo'
+  permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo',
+  apiKey?: string
 ): Promise<Record<string, unknown>> {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
 
@@ -199,6 +226,72 @@ export async function executeTool(
           .trim()
           .slice(0, 15000);
         return { url, status: res.status, text };
+      }
+
+      case 'generate_image': {
+        if (!apiKey) {
+          return { success: false, error: 'Gemini API Key is required for image generation.' };
+        }
+        const imgPrompt = String(args.prompt || '');
+        const relOut = String(args.outputPath || `generated_${Date.now()}.png`);
+        const outPath = resolveWorkspacePath(relOut);
+
+        let imageModel = 'gemini-2.5-flash-image';
+        try {
+          const listRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(apiKey)}`
+          );
+          if (listRes.ok) {
+            const listData = (await listRes.json()) as {
+              models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
+            };
+            const candidates = (listData.models || []).filter(
+              (m) =>
+                m.supportedGenerationMethods?.includes('generateContent') &&
+                /(image|nano-banana)/i.test(m.name)
+            );
+            if (candidates.length > 0) {
+              imageModel = candidates[candidates.length - 1].name.replace(/^models\//, '');
+            }
+          }
+        } catch {
+          // Fallback to default imageModel
+        }
+
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(imageModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: imgPrompt }] }],
+            generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+          })
+        });
+        if (!res.ok) {
+          return { success: false, error: `Image API ${res.status}: ${await res.text()}` };
+        }
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { mimeType: string; data: string } }> } }>;
+        };
+        const imgPart = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+        if (!imgPart?.inlineData) {
+          return { success: false, error: 'No image returned by Gemini API.' };
+        }
+        await fs.promises.mkdir(path.dirname(outPath), { recursive: true });
+        await fs.promises.writeFile(outPath, Buffer.from(imgPart.inlineData.data, 'base64'));
+        return {
+          success: true,
+          path: outPath,
+          imageDataUrl: `data:${imgPart.inlineData.mimeType};base64,${imgPart.inlineData.data}`
+        };
+      }
+
+      case 'call_mcp_tool': {
+        return callMcpToolStdio(
+          String(args.serverName || ''),
+          String(args.toolName || ''),
+          (args.arguments as Record<string, unknown>) || {}
+        );
       }
 
       default:
