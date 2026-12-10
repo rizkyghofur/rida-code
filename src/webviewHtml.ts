@@ -1,6 +1,9 @@
-import * as vscode from 'vscode';
+import * as vscode from "vscode";
 
-export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string): string {
+export function getWebviewHtml(
+  _webview: vscode.Webview,
+  geminiIconUri: string,
+): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -120,6 +123,37 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
       align-self: flex-start;
       max-width: 100%;
     }
+    .msg.assistant pre {
+      background: #141414;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      overflow-x: auto;
+      margin: 6px 0;
+      position: relative;
+      font-family: var(--vscode-editor-font-family, monospace);
+      font-size: 12px;
+    }
+    .copy-code-btn {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      background: rgba(255,255,255,0.1);
+      border: none;
+      color: var(--fg);
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .msg.assistant code {
+      background: rgba(255,255,255,0.08);
+      padding: 1px 4px;
+      border-radius: 4px;
+      font-family: var(--vscode-editor-font-family, monospace);
+      font-size: 12px;
+    }
+    .msg.assistant pre code { background: transparent; padding: 0; }
     .thinking-row {
       display: flex;
       align-items: center;
@@ -160,7 +194,73 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
       gap: 4px;
       font-size: 11px;
     }
-    .worked-steps.open { display: flex; }
+    .nano-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 2px;
+    }
+    .nano-pill {
+      font-size: 11px;
+      font-weight: 600;
+      color: #facc15;
+      border: 1px solid rgba(250, 204, 21, 0.55);
+      border-radius: 999px;
+      padding: 1px 8px;
+      background: rgba(250, 204, 21, 0.08);
+    }
+    .gen-img {
+      max-width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      margin: 4px 0;
+    }
+    #changesBar {
+      margin: 0 10px 4px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    #changesBar.visible { display: flex; }
+    #changesList {
+      display: none;
+      flex-direction: column;
+      border-bottom: 1px solid var(--border);
+      max-height: 120px;
+      overflow-y: auto;
+    }
+    #changesList.open { display: flex; }
+    .change-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .change-row:hover { background: var(--hover); }
+    .changes-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .btn-accept {
+      background: #0e639c;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 500;
+    }
     .msg.error {
       background: rgba(244, 67, 54, 0.14);
       border: 1px solid rgba(244, 67, 54, 0.35);
@@ -310,7 +410,7 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
     }
     .popover.visible { display: block; }
     #contextPopover { left: 10px; width: 190px; }
-    #modelPopover { left: 40px; width: 255px; max-height: 240px; overflow-y: auto; }
+    #modelPopover { left: 10px; width: 285px; max-height: 240px; overflow-y: auto; }
     #thinkingPopover { position: fixed; width: 155px; z-index: 45; bottom: auto; }
     .info-icon {
       display: inline-flex;
@@ -336,6 +436,7 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       padding: 6px 8px;
       border-radius: 7px;
       cursor: pointer;
@@ -347,6 +448,16 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
       display: flex;
       align-items: center;
       gap: 8px;
+      min-width: 0;
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .model-check {
+      flex-shrink: 0;
+      color: var(--muted);
+      font-size: 12px;
     }
     .badge-new {
       font-size: 10px;
@@ -464,8 +575,21 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
   </div>
 
   <div id="queuePanel">
-    <div style="font-size:11px;color:var(--muted);">Queued Messages:</div>
+    <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;">
+      <span>Queued Messages <span id="queueCount" style="background:rgba(255,255,255,0.1);padding:0 5px;border-radius:8px;color:var(--fg);">0</span> · Sends after agent finishes working</span>
+    </div>
     <div id="queueList"></div>
+  </div>
+
+  <div id="changesBar">
+    <div id="changesList" class="open"></div>
+    <div class="changes-footer">
+      <button class="ghost-btn" id="btnToggleChanges" style="padding:2px 4px;color:var(--fg);">1 File With Changes ⌄</button>
+      <div style="display:flex;gap:6px;">
+        <button class="ghost-btn" id="btnRejectAll">Reject all</button>
+        <button class="btn-accept" id="btnAcceptAll">Accept all</button>
+      </div>
+    </div>
   </div>
 
   <div class="composer-wrap">
@@ -570,6 +694,42 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
     const activeModelLabel = document.getElementById('activeModelLabel');
     const queuePanel = document.getElementById('queuePanel');
     const queueList = document.getElementById('queueList');
+    const changesBar = document.getElementById('changesBar');
+    const changesList = document.getElementById('changesList');
+    const btnToggleChanges = document.getElementById('btnToggleChanges');
+    let pendingChanges = [];
+
+    function renderChangesBar() {
+      changesList.innerHTML = '';
+      if (pendingChanges.length === 0) {
+        changesBar.classList.remove('visible');
+        return;
+      }
+      changesBar.classList.add('visible');
+      btnToggleChanges.textContent = pendingChanges.length + (pendingChanges.length === 1 ? ' File With Changes ⌄' : ' Files With Changes ⌄');
+      pendingChanges.forEach((c) => {
+        const row = document.createElement('div');
+        row.className = 'change-row';
+        row.innerHTML =
+          '<span style="color:#4ade80;">+' + c.added + '</span>' +
+          '<span style="color:#f87171;">-' + c.removed + '</span>' +
+          '<span style="font-weight:500;">' + c.file + '</span>' +
+          '<span style="color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + c.path + '</span>';
+        row.onclick = () => vscode.postMessage({ type: 'openDiff', path: c.path, beforeContent: c.beforeContent, afterContent: c.afterContent });
+        changesList.appendChild(row);
+      });
+    }
+
+    btnToggleChanges.onclick = () => changesList.classList.toggle('open');
+    document.getElementById('btnAcceptAll').onclick = () => {
+      pendingChanges = [];
+      renderChangesBar();
+    };
+    document.getElementById('btnRejectAll').onclick = () => {
+      vscode.postMessage({ type: 'rejectAllChanges', changes: pendingChanges });
+      pendingChanges = [];
+      renderChangesBar();
+    };
     const btnSend = document.getElementById('btnSend');
     const btnMic = document.getElementById('btnMic');
     const historyDrawer = document.getElementById('historyDrawer');
@@ -628,13 +788,38 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
       promptInput.style.height = Math.min(promptInput.scrollHeight, 140) + 'px';
     }
 
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function renderMarkdown(text) {
+      let html = escapeHtml(text || '');
+      html = html.replace(/\\x60\\x60\\x60([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\\x60\\x60\\x60/g, function (_m, _lang, code) {
+        return '<pre><button class="copy-code-btn" onclick="navigator.clipboard?.writeText(this.nextSibling.textContent)">Copy</button><code>' + code + '</code></pre>';
+      });
+      html = html.replace(/\\x60([^\\x60]+)\\x60/g, '<code>$1</code>');
+      html = html.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+      html = html.replace(/^### (.+)$/gm, '<div style="font-weight:600;font-size:13px;margin:6px 0 2px;">$1</div>');
+      html = html.replace(/^## (.+)$/gm, '<div style="font-weight:600;font-size:14px;margin:8px 0 3px;">$1</div>');
+      html = html.replace(/^# (.+)$/gm, '<div style="font-weight:600;font-size:15px;margin:8px 0 4px;">$1</div>');
+      return html;
+    }
+
+    let streamingEl = null;
+    let streamingText = '';
+
     function addMessage(role, text) {
       if (welcomeScreen) welcomeScreen.style.display = 'none';
       const div = document.createElement('div');
       div.className = 'msg ' + role;
-      div.textContent = text;
+      if (role === 'assistant') {
+        div.innerHTML = renderMarkdown(text);
+      } else {
+        div.textContent = text;
+      }
       messagesEl.appendChild(div);
       messagesEl.scrollTop = messagesEl.scrollHeight;
+      return div;
     }
 
     function addToolCard(text) {
@@ -661,6 +846,7 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
 
     function renderQueue() {
       queueList.innerHTML = '';
+      document.getElementById('queueCount').textContent = String(messageQueue.length);
       if (messageQueue.length === 0) {
         queuePanel.classList.remove('visible');
         return;
@@ -670,16 +856,49 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
         const row = document.createElement('div');
         row.className = 'queue-item';
         const label = document.createElement('span');
-        label.textContent = (idx + 1) + '. ' + item.text.slice(0, 45);
-        const del = document.createElement('button');
-        del.textContent = '✕';
-        del.className = 'ghost-btn';
-        del.onclick = () => {
+        label.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        label.textContent = item.text;
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:2px;flex-shrink:0;';
+
+        const runBtn = document.createElement('button');
+        runBtn.className = 'ghost-btn';
+        runBtn.title = 'Send immediately';
+        runBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
+        runBtn.onclick = () => {
+          messageQueue.splice(idx, 1);
+          renderQueue();
+          vscode.postMessage({ type: 'stopGeneration' });
+          sendNow(item);
+        };
+
+        const editBtn = document.createElement('button');
+        editBtn.className = 'ghost-btn';
+        editBtn.title = 'Edit queued message';
+        editBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+        editBtn.onclick = () => {
+          messageQueue.splice(idx, 1);
+          renderQueue();
+          promptInput.value = item.text;
+          autoResize();
+          promptInput.focus();
+        };
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'ghost-btn';
+        delBtn.title = 'Delete';
+        delBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
+        delBtn.onclick = () => {
           messageQueue.splice(idx, 1);
           renderQueue();
         };
+
+        actions.appendChild(runBtn);
+        actions.appendChild(editBtn);
+        actions.appendChild(delBtn);
         row.appendChild(label);
-        row.appendChild(del);
+        row.appendChild(actions);
         queueList.appendChild(row);
       });
     }
@@ -767,6 +986,7 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
     let currentEffort = 'Medium';
     let turnStartTime = 0;
     let currentTurnSteps = [];
+    let lastCommandText = '';
     let thinkingEl = null;
 
     function showThinking() {
@@ -805,6 +1025,18 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
           const s = document.createElement('div');
           if (typeof step === 'string') {
             s.textContent = step;
+          } else if (step.type === 'command') {
+            const cmdToggle = document.createElement('div');
+            cmdToggle.style.cursor = 'pointer';
+            cmdToggle.textContent = 'Ran ' + step.command + ' ⌄';
+            const logPre = document.createElement('pre');
+            logPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;';
+            logPre.textContent = '$ ' + step.command + '\\n' + (step.stdout || '') + (step.stderr ? '\\n' + step.stderr : '');
+            cmdToggle.onclick = () => {
+              logPre.style.display = logPre.style.display === 'none' ? 'block' : 'none';
+            };
+            s.appendChild(cmdToggle);
+            s.appendChild(logPre);
           } else {
             s.style.cursor = 'pointer';
             s.innerHTML =
@@ -864,8 +1096,9 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
         const hasThink = supportsThinking(m.id, m.label);
         const item = document.createElement('div');
         item.className = 'popover-item';
-        const infoHtml = m.description
-          ? ' <span class="info-icon" title="' + String(m.description).replace(/"/g, '&quot;') + '">i</span>'
+        const desc = String(m.description || '').trim();
+        const infoHtml = desc && desc.toLowerCase() !== String(m.label || '').toLowerCase()
+          ? ' <span class="info-icon" title="' + desc.replace(/"/g, '&quot;') + '">i</span>'
           : '';
         item.innerHTML =
           '<span class="popover-item-left">' + GEMINI_SVG + ' ' + m.label + (hasThink ? ' <span style="opacity:0.6;font-size:11px;">' + currentEffort + '</span>' : '') + infoHtml + '</span>' +
@@ -1033,32 +1266,76 @@ export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string):
           mentionsPopup.classList.add('visible');
           break;
         case 'toolCall':
-          if (msg.name !== 'edit_file' && msg.name !== 'write_file') {
+          if (msg.name === 'generate_image') {
+            const badge = document.createElement('div');
+            badge.className = 'nano-badge';
+            badge.innerHTML = 'Started 🍌 Image Generator <span class="nano-pill">Nano Banana</span>';
+            messagesEl.appendChild(badge);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+          } else if (msg.name === 'run_command') {
+            lastCommandText = String((msg.args && msg.args.command) || '');
+          } else if (msg.name !== 'edit_file' && msg.name !== 'write_file') {
             currentTurnSteps.push(msg.name + ' ' + JSON.stringify(msg.args));
           }
           if (thinkingEl) thinkingEl.textContent = 'Running ' + msg.name + '...';
           break;
         case 'toolResult':
-          if ((msg.name === 'edit_file' || msg.name === 'write_file') && msg.result && msg.result.success) {
+          if (msg.name === 'run_command' && msg.result) {
+            currentTurnSteps.push({
+              type: 'command',
+              command: lastCommandText,
+              stdout: msg.result.stdout || '',
+              stderr: msg.result.stderr || ''
+            });
+          } else if (msg.name === 'generate_image' && msg.result && msg.result.success && msg.result.imageDataUrl) {
+            const img = document.createElement('img');
+            img.className = 'gen-img';
+            img.src = msg.result.imageDataUrl;
+            messagesEl.appendChild(img);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+          } else if ((msg.name === 'edit_file' || msg.name === 'write_file') && msg.result && msg.result.success) {
             const p = String(msg.result.path || '');
             const file = p.split(/[\\\\/]/).pop() || p;
-            currentTurnSteps.push({
+            const entry = {
               path: p,
               file,
               added: msg.result.added || 0,
               removed: msg.result.removed || 0,
               beforeContent: msg.result.beforeContent || '',
               afterContent: msg.result.afterContent || ''
-            });
+            };
+            currentTurnSteps.push(entry);
+            const existingIdx = pendingChanges.findIndex((c) => c.path === p);
+            if (existingIdx >= 0) pendingChanges[existingIdx].afterContent = entry.afterContent;
+            else pendingChanges.push(entry);
+            renderChangesBar();
           }
+          break;
+        case 'assistantChunk':
+          removeThinking();
+          if (!streamingEl) {
+            streamingText = '';
+            streamingEl = addMessage('assistant', '');
+          }
+          streamingText += msg.text;
+          streamingEl.innerHTML = renderMarkdown(streamingText);
+          messagesEl.scrollTop = messagesEl.scrollHeight;
           break;
         case 'assistantReply':
           removeThinking();
           renderWorkedBlock();
-          addMessage('assistant', msg.text);
+          if (streamingEl) {
+            streamingEl.innerHTML = renderMarkdown(msg.text);
+            streamingEl = null;
+            streamingText = '';
+          } else {
+            addMessage('assistant', msg.text);
+          }
           break;
         case 'assistantError':
           removeThinking();
+          streamingEl = null;
+          streamingText = '';
           addMessage('error', msg.error);
           break;
         case 'turnComplete':

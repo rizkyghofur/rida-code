@@ -318,6 +318,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           SettingsPanel.show(this.context);
           break;
         }
+        case "rejectAllChanges": {
+          const changes = (msg.changes || []) as Array<{ path: string; beforeContent: string }>;
+          for (const c of changes) {
+            if (c.path) {
+              await fs.promises.writeFile(c.path, String(c.beforeContent ?? ""), "utf8");
+            }
+          }
+          vscode.window.showInformationMessage(`RiDa Code: Reverted ${changes.length} file(s).`);
+          break;
+        }
         case "openDiff": {
           const filePath = String(msg.path || "");
           const beforeText = String(msg.beforeContent ?? "");
@@ -340,6 +350,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             vscode.Uri.file(afterPath),
             `${base} (RiDa Code Diff)`,
           );
+          const sub = vscode.workspace.onDidCloseTextDocument((doc) => {
+            if (doc.uri.fsPath === beforePath || doc.uri.fsPath === afterPath) {
+              fs.promises.unlink(doc.uri.fsPath).catch(() => {});
+              if (!fs.existsSync(beforePath) && !fs.existsSync(afterPath)) {
+                sub.dispose();
+              }
+            }
+          });
           break;
         }
         case "setModel": {
@@ -616,6 +634,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         model,
         this.history,
         {
+          onChunk: (chunk) => {
+            this.view?.webview.postMessage({ type: "assistantChunk", text: chunk });
+          },
           onToolCall: (name, args) => {
             this.view?.webview.postMessage({ type: "toolCall", name, args });
           },
