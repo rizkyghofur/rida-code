@@ -23,8 +23,34 @@ export async function callMcpToolStdio(
     mcpServers?: Record<string, McpServerConfig>;
   };
   const server = cfg.mcpServers?.[serverName];
-  if (!server?.command) {
-    return { error: `MCP server "${serverName}" not found or missing command.` };
+  if (!server) {
+    return { error: `MCP server "${serverName}" not found.` };
+  }
+
+  if (server.url && !server.command) {
+    try {
+      const res = await fetch(server.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: toolName, arguments: args }
+        })
+      });
+      if (!res.ok) {
+        return { error: `MCP HTTP ${res.status}: ${await res.text()}` };
+      }
+      const data = (await res.json()) as { result?: unknown; error?: unknown };
+      return data.error ? { error: data.error } : { result: data.result };
+    } catch (err: unknown) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  if (!server.command) {
+    return { error: `MCP server "${serverName}" missing command or url.` };
   }
 
   return new Promise((resolve) => {

@@ -276,7 +276,7 @@ export function buildCustomizationsPrompt(context: vscode.ExtensionContext): str
 
   const activeSkills = data.skills.filter((s) => s.enabled);
   if (activeSkills.length) {
-    sections.push('## Skills\n' + activeSkills.map((s) => `- ${s.name}: ${s.content}`).join('\n'));
+    sections.push('## Skills (use read_file on SKILL.md if full instructions are needed)\n' + activeSkills.map((s) => `- ${s.name}: ${s.description}`).join('\n'));
   }
 
   const activeSubagents = data.subagents.filter((a) => a.enabled);

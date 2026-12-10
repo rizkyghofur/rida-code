@@ -98,7 +98,7 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'call_mcp_tool',
-        description: 'Invoke a tool on a configured external MCP stdio server from mcp_config.json.',
+        description: 'Invoke a tool on a configured external MCP server (stdio or HTTP/SSE) from mcp_config.json.',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -107,6 +107,18 @@ export const GEMINI_TOOLS = [
             arguments: { type: 'OBJECT', description: 'Tool arguments object.' }
           },
           required: ['serverName', 'toolName']
+        }
+      },
+      {
+        name: 'invoke_subagent',
+        description: 'Run an isolated subagent with its own context window for focused research or subtasks.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            role: { type: 'STRING', description: 'Subagent role (e.g. Codebase Researcher).' },
+            prompt: { type: 'STRING', description: 'Task instructions for the subagent.' }
+          },
+          required: ['role', 'prompt']
         }
       }
     ]
@@ -292,6 +304,33 @@ export async function executeTool(
           String(args.toolName || ''),
           (args.arguments as Record<string, unknown>) || {}
         );
+      }
+
+      case 'invoke_subagent': {
+        if (!apiKey) {
+          return { error: 'Gemini API Key is required to invoke a subagent.' };
+        }
+        const role = String(args.role || 'Assistant');
+        const subPrompt = String(args.prompt || '');
+        const subModel = vscode.workspace.getConfiguration('ridaCode').get<string>('model', 'gemini-2.5-flash');
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(subModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: `You are a focused subagent: ${role}. Be concise and accurate.` }] },
+            contents: [{ role: 'user', parts: [{ text: subPrompt }] }],
+            generationConfig: { temperature: 0.2 }
+          })
+        });
+        if (!res.ok) {
+          return { error: `Subagent API ${res.status}: ${await res.text()}` };
+        }
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const reply = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() || '';
+        return { role, reply };
       }
 
       default:
