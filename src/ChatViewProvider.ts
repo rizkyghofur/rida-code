@@ -714,6 +714,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       .getConfiguration("ridaCode")
       .get<string>("model", "gemini-2.5-flash");
     this.abortController = new AbortController();
+    const turnStart = Date.now();
+    const turnSteps: unknown[] = [];
+    let lastCmd = "";
 
     try {
       const result = await runGeminiAgentTurn(
@@ -724,10 +727,37 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           onChunk: (chunk) => {
             this.view?.webview.postMessage({ type: "assistantChunk", text: chunk });
           },
+          onThought: (thought) => {
+            this.view?.webview.postMessage({ type: "assistantThought", text: thought });
+          },
           onToolCall: (name, args) => {
+            if (name === "run_command") {
+              lastCmd = String(args.command || "");
+            } else if (name !== "edit_file" && name !== "write_file" && name !== "generate_image") {
+              const shortP = (p: unknown) => String(p || "").split(/[\\/]/).pop() || String(p || "");
+              if (name === "read_file") turnSteps.push(`Analyzed ${shortP(args.path)}`);
+              else if (name === "list_dir") turnSteps.push(`Listed ${args.path || "."}`);
+              else if (name === "browser_fetch") turnSteps.push(`Fetched ${args.url || ""}`);
+              else if (name === "invoke_subagent") turnSteps.push(`Subagent (${args.role || "helper"})`);
+              else if (name === "call_mcp_tool") turnSteps.push(`MCP ${args.serverName || ""}.${args.toolName || ""}`);
+              else turnSteps.push(`${name} ${JSON.stringify(args)}`);
+            }
             this.view?.webview.postMessage({ type: "toolCall", name, args });
           },
           onToolResult: (name, res) => {
+            if (name === "run_command") {
+              turnSteps.push({ type: "command", command: lastCmd, stdout: res.stdout || "", stderr: res.stderr || "" });
+            } else if ((name === "edit_file" || name === "write_file") && res.success) {
+              const p = String(res.path || "");
+              turnSteps.push({
+                path: p,
+                file: path.basename(p) || p,
+                added: res.added || 0,
+                removed: res.removed || 0,
+                beforeContent: res.beforeContent || "",
+                afterContent: res.afterContent || ""
+              });
+            }
             this.view?.webview.postMessage({
               type: "toolResult",
               name,
@@ -742,7 +772,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       );
 
       this.history = result.updatedHistory;
-      this.uiMessages.push({ role: "assistant", text: result.reply });
+      const elapsed = Math.max(1, Math.round((Date.now() - turnStart) / 1000));
+      const workMeta = {
+        label: (turnSteps.length > 0 ? "Worked for " : "Thought for ") + elapsed + "s",
+        steps: turnSteps,
+      };
+      this.uiMessages.push({ role: "assistant", text: result.reply, workMeta });
       await this.persistCurrentConversation(apiKey, model);
       this.view?.webview.postMessage({
         type: "assistantReply",

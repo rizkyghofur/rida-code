@@ -206,8 +206,9 @@ export function getWebviewHtml(
       border-left: 1px solid var(--border);
       flex-direction: column;
       gap: 4px;
-      font-size: 11px;
+      font-size: 12px;
     }
+    .worked-steps.open { display: flex; }
     .nano-badge {
       display: inline-flex;
       align-items: center;
@@ -854,6 +855,8 @@ export function getWebviewHtml(
       html = html.replace(/^### (.+)$/gm, '<div style="font-weight:600;font-size:13px;margin:6px 0 2px;">$1</div>');
       html = html.replace(/^## (.+)$/gm, '<div style="font-weight:600;font-size:14px;margin:8px 0 3px;">$1</div>');
       html = html.replace(/^# (.+)$/gm, '<div style="font-weight:600;font-size:15px;margin:8px 0 4px;">$1</div>');
+      html = html.replace(/^[-*] (.+)$/gm, '<div style="padding-left:12px;">• $1</div>');
+      html = html.replace(/^([0-9]+)\\. (.+)$/gm, '<div style="padding-left:12px;">$1. $2</div>');
       return html;
     }
 
@@ -897,8 +900,7 @@ export function getWebviewHtml(
         retryBtn.textContent = 'Retry';
         retryBtn.onclick = () => {
           wrap.remove();
-          isBusy = true;
-          btnSend.classList.add('busy');
+          setBusyState(true);
           showThinking();
           vscode.postMessage({ type: 'retryLastTurn' });
         };
@@ -975,8 +977,7 @@ export function getWebviewHtml(
         retryBtn.textContent = 'Retry';
         retryBtn.onclick = () => {
           wrap.remove();
-          isBusy = true;
-          btnSend.classList.add('busy');
+          setBusyState(true);
           showThinking();
           vscode.postMessage({ type: 'retryLastTurn' });
         };
@@ -1031,8 +1032,7 @@ export function getWebviewHtml(
         retryBtn.textContent = 'Retry';
         retryBtn.onclick = () => {
           wrap.remove();
-          isBusy = true;
-          btnSend.classList.add('busy');
+          setBusyState(true);
           showThinking();
           vscode.postMessage({ type: 'retryLastTurn' });
         };
@@ -1236,6 +1236,7 @@ export function getWebviewHtml(
     let workLabelEl = null;
     let workChevEl = null;
     let workStatusText = 'Thinking...';
+    let liveThoughtEl = null;
 
     function showThinking() {
       if (workTimer) { clearInterval(workTimer); workTimer = null; }
@@ -1246,6 +1247,7 @@ export function getWebviewHtml(
       const toggle = document.createElement('button');
       toggle.className = 'worked-toggle';
       workStatusText = 'Thinking...';
+      liveThoughtEl = null;
       workLabelEl = document.createElement('span');
       workLabelEl.className = 'thinking-row';
       workLabelEl.style.padding = '0';
@@ -1279,22 +1281,22 @@ export function getWebviewHtml(
       }, 1000);
     }
 
-    function appendLiveStep(step) {
-      currentTurnSteps.push(step);
-      if (workChevEl) workChevEl.style.display = 'inline-flex';
-      if (!workStepsEl) return;
+    function createStepElement(step) {
       const s = document.createElement('div');
       if (typeof step === 'string') {
         s.textContent = step;
       } else if (step.type === 'command') {
         const cmdToggle = document.createElement('div');
-        cmdToggle.style.cursor = 'pointer';
-        cmdToggle.textContent = 'Ran ' + step.command + ' ⌄';
+        cmdToggle.style.cssText = 'cursor:pointer;display:inline-flex;align-items:center;gap:4px;';
+        cmdToggle.innerHTML = '<span>Ran ' + escapeHtml(step.command) + '</span><svg class="cmd-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
         const logPre = document.createElement('pre');
         logPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;';
         logPre.textContent = '$ ' + step.command + '\\n' + (step.stdout || '') + (step.stderr ? '\\n' + step.stderr : '');
         cmdToggle.onclick = () => {
-          logPre.style.display = logPre.style.display === 'none' ? 'block' : 'none';
+          const open = logPre.style.display === 'none';
+          logPre.style.display = open ? 'block' : 'none';
+          const c = cmdToggle.querySelector('.cmd-chev');
+          if (c) c.style.transform = open ? 'rotate(90deg)' : 'rotate(0deg)';
         };
         s.appendChild(cmdToggle);
         s.appendChild(logPre);
@@ -1311,7 +1313,107 @@ export function getWebviewHtml(
           afterContent: step.afterContent
         });
       }
-      workStepsEl.appendChild(s);
+      return s;
+    }
+
+    function appendLiveStep(step) {
+      currentTurnSteps.push(step);
+      if (workChevEl) workChevEl.style.display = 'inline-flex';
+      if (!workStepsEl) return;
+      workStepsEl.appendChild(createStepElement(step));
+    }
+
+    function renderAssistantTurnFooter(steps, replyText) {
+      const fileEdits = (steps || []).filter((st) => st && typeof st === 'object' && st.path && st.file);
+      if (fileEdits.length > 0) {
+        const totalAdd = fileEdits.reduce((sum, f) => sum + (f.added || 0), 0);
+        const totalRem = fileEdits.reduce((sum, f) => sum + (f.removed || 0), 0);
+        const card = document.createElement('div');
+        card.style.cssText = 'background:var(--card-bg);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-top:6px;';
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:12px;';
+        const leftToggle = document.createElement('button');
+        leftToggle.className = 'ghost-btn';
+        leftToggle.style.cssText = 'padding:2px 4px;color:var(--fg);';
+        leftToggle.innerHTML =
+          '<span>' + fileEdits.length + (fileEdits.length === 1 ? ' file changed' : ' files changed') + '</span> ' +
+          '<span style="color:#4ade80;">+' + totalAdd + '</span> ' +
+          '<span style="color:#f87171;">-' + totalRem + '</span>';
+        const reviewBtn = document.createElement('button');
+        reviewBtn.className = 'ghost-btn';
+        reviewBtn.style.cssText = 'border:1px solid var(--border);padding:3px 8px;color:var(--fg);font-size:11px;';
+        reviewBtn.textContent = 'Review';
+        const list = document.createElement('div');
+        list.style.cssText = 'display:flex;flex-direction:column;gap:4px;margin-top:6px;padding-top:6px;border-top:1px solid var(--border);';
+        fileEdits.forEach((f) => {
+          const row = document.createElement('div');
+          row.className = 'change-row';
+          row.style.padding = '3px 4px';
+          row.innerHTML =
+            '<span style="font-weight:500;">' + escapeHtml(f.file) + '</span>' +
+            '<span style="color:var(--muted);font-size:11px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(f.path) + '</span>' +
+            '<span style="color:#4ade80;">+' + f.added + '</span>' +
+            '<span style="color:#f87171;">-' + f.removed + '</span>';
+          row.onclick = () => vscode.postMessage({ type: 'openDiff', path: f.path, beforeContent: f.beforeContent, afterContent: f.afterContent });
+          list.appendChild(row);
+        });
+        leftToggle.onclick = () => {
+          list.style.display = list.style.display === 'none' ? 'flex' : 'none';
+        };
+        reviewBtn.onclick = () => {
+          const first = fileEdits[0];
+          vscode.postMessage({ type: 'openDiff', path: first.path, beforeContent: first.beforeContent, afterContent: first.afterContent });
+        };
+        head.appendChild(leftToggle);
+        head.appendChild(reviewBtn);
+        card.appendChild(head);
+        card.appendChild(list);
+        messagesEl.appendChild(card);
+      }
+
+      const foot = document.createElement('div');
+      foot.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:4px;color:var(--muted);font-size:11px;';
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'ghost-btn';
+      copyBtn.title = 'Copy response';
+      copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+      copyBtn.onclick = () => navigator.clipboard?.writeText(replyText || '');
+      const timeSpan = document.createElement('span');
+      timeSpan.textContent = 'just now';
+      foot.appendChild(copyBtn);
+      foot.appendChild(timeSpan);
+      messagesEl.appendChild(foot);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function renderSavedWorkMeta(workMeta) {
+      if (!workMeta || !workMeta.label) return;
+      const block = document.createElement('div');
+      block.className = 'worked-block';
+      const toggle = document.createElement('button');
+      toggle.className = 'worked-toggle';
+      const lbl = document.createElement('span');
+      lbl.textContent = workMeta.label;
+      const hasSteps = Array.isArray(workMeta.steps) && workMeta.steps.length > 0;
+      const chev = document.createElement('span');
+      chev.style.cssText = 'display:' + (hasSteps ? 'inline-flex' : 'none') + ';align-items:center;justify-content:center;';
+      chev.innerHTML = '<svg class="worked-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+      toggle.appendChild(lbl);
+      toggle.appendChild(chev);
+      const stepsEl = document.createElement('div');
+      stepsEl.className = 'worked-steps';
+      if (hasSteps) {
+        workMeta.steps.forEach((st) => stepsEl.appendChild(createStepElement(st)));
+      }
+      toggle.onclick = () => {
+        if (!hasSteps) return;
+        const isOpen = stepsEl.classList.toggle('open');
+        const svg = toggle.querySelector('.worked-chev');
+        if (svg) svg.style.transform = isOpen ? 'rotate(90deg)' : 'rotate(0deg)';
+      };
+      block.appendChild(toggle);
+      block.appendChild(stepsEl);
+      messagesEl.appendChild(block);
     }
 
     function removeThinking() {
@@ -1582,8 +1684,7 @@ export function getWebviewHtml(
         retryBtn.textContent = 'Retry';
         retryBtn.onclick = () => {
           wrap.remove();
-          isBusy = true;
-          btnSend.classList.add('busy');
+          setBusyState(true);
           showThinking();
           vscode.postMessage({ type: 'retryLastTurn' });
         };
@@ -1633,7 +1734,12 @@ export function getWebviewHtml(
           } else if (msg.name === 'run_command') {
             lastCommandText = String((msg.args && msg.args.command) || '');
           } else if (msg.name !== 'edit_file' && msg.name !== 'write_file') {
-            appendLiveStep(msg.name + ' ' + JSON.stringify(msg.args));
+            if (msg.name === 'read_file') appendLiveStep('Analyzed ' + shortPath(args.path));
+            else if (msg.name === 'list_dir') appendLiveStep('Listed ' + (args.path || '.'));
+            else if (msg.name === 'browser_fetch') appendLiveStep('Fetched ' + (args.url || ''));
+            else if (msg.name === 'invoke_subagent') appendLiveStep('Subagent (' + (args.role || 'helper') + ')');
+            else if (msg.name === 'call_mcp_tool') appendLiveStep('MCP ' + (args.serverName || '') + '.' + (args.toolName || ''));
+            else appendLiveStep(msg.name + ' ' + JSON.stringify(args));
           }
           break;
         }
@@ -1669,6 +1775,17 @@ export function getWebviewHtml(
             renderChangesBar();
           }
           break;
+        case 'assistantThought':
+          if (workChevEl) workChevEl.style.display = 'inline-flex';
+          if (workStepsEl) {
+            if (!liveThoughtEl) {
+              liveThoughtEl = document.createElement('div');
+              liveThoughtEl.style.cssText = 'color:var(--muted);font-style:italic;white-space:pre-wrap;';
+              workStepsEl.appendChild(liveThoughtEl);
+            }
+            liveThoughtEl.textContent += msg.text;
+          }
+          break;
         case 'assistantChunk':
           workStatusText = 'Writing response...';
           if (workLabelEl) {
@@ -1685,6 +1802,7 @@ export function getWebviewHtml(
           break;
         case 'assistantReply':
           setBusyState(false);
+          const stepsSnapshot = [...currentTurnSteps];
           removeThinking();
           renderWorkedBlock();
           if (streamingEl) {
@@ -1694,6 +1812,7 @@ export function getWebviewHtml(
           } else {
             addMessage('assistant', msg.text);
           }
+          renderAssistantTurnFooter(stepsSnapshot, msg.text);
           break;
         case 'assistantError':
           setBusyState(false);
@@ -1722,7 +1841,15 @@ export function getWebviewHtml(
           if (msg.title) headerTitle.textContent = msg.title;
           messagesEl.innerHTML = '';
           userMsgCounter = 0;
-          (msg.messages || []).forEach((m) => addMessage(m.role, m.text));
+          (msg.messages || []).forEach((m) => {
+            if (m.role === 'assistant' && m.workMeta) {
+              renderSavedWorkMeta(m.workMeta);
+            }
+            addMessage(m.role, m.text);
+            if (m.role === 'assistant') {
+              renderAssistantTurnFooter((m.workMeta && m.workMeta.steps) || [], m.text);
+            }
+          });
           break;
         case 'chatCleared':
           if (msg.currentConvId) currentConvId = msg.currentConvId;
