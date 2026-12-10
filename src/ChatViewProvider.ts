@@ -306,6 +306,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           );
           break;
         }
+        case "retryLastTurn": {
+          await this.executeCurrentHistory();
+          break;
+        }
         case "stopGeneration": {
           this.abortController?.abort();
           break;
@@ -316,6 +320,72 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         }
         case "openSettings": {
           SettingsPanel.show(this.context);
+          break;
+        }
+        case "transcribeAudio": {
+          const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
+          if (!apiKey) {
+            this.view?.webview.postMessage({ type: "assistantError", error: "Set Gemini API Key in Settings first." });
+            break;
+          }
+          const model = vscode.workspace.getConfiguration("ridaCode").get<string>("model", "gemini-2.5-flash");
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          try {
+            const res = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [
+                  {
+                    role: "user",
+                    parts: [
+                      { inlineData: { mimeType: String(msg.mimeType || "audio/webm"), data: String(msg.base64Data || "") } },
+                      { text: "Transcribe this audio accurately. Return only the transcribed text." }
+                    ]
+                  }
+                ]
+              })
+            });
+            if (res.ok) {
+              const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+              const transcript = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join(" ").trim() || "";
+              this.view?.webview.postMessage({ type: "audioTranscribed", text: transcript });
+            }
+          } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.view?.webview.postMessage({ type: "assistantError", error: `Audio transcription failed: ${message}` });
+          }
+          break;
+        }
+        case "undoToPoint": {
+          const idx = Number(msg.userIndex ?? -1);
+          if (idx >= 0) {
+            let userCount = 0;
+            let uiCut = this.uiMessages.length;
+            for (let i = 0; i < this.uiMessages.length; i++) {
+              if (this.uiMessages[i].role === "user") {
+                if (userCount === idx) {
+                  uiCut = i;
+                  break;
+                }
+                userCount++;
+              }
+            }
+            this.uiMessages = this.uiMessages.slice(0, uiCut);
+            let histUserCount = 0;
+            let histCut = this.history.length;
+            for (let i = 0; i < this.history.length; i++) {
+              if (this.history[i].role === "user" && this.history[i].parts.some((p) => p.text !== undefined)) {
+                if (histUserCount === idx) {
+                  histCut = i;
+                  break;
+                }
+                histUserCount++;
+              }
+            }
+            this.history = this.history.slice(0, histCut);
+            await this.persistCurrentConversation();
+          }
           break;
         }
         case "rejectAllChanges": {
@@ -626,6 +696,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     userParts.unshift({ text: fullPrompt });
     this.history.push({ role: "user", parts: userParts });
     this.uiMessages.push({ role: "user", text: text || "[Attachments]" });
+    await this.executeCurrentHistory();
+  }
+
+  private async executeCurrentHistory(): Promise<void> {
+    const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
+    if (!apiKey) {
+      this.view?.webview.postMessage({
+        type: "assistantError",
+        error: "Gemini API Key is not set. Please set it in Settings.",
+      });
+      return;
+    }
+    const model = vscode.workspace
+      .getConfiguration("ridaCode")
+      .get<string>("model", "gemini-2.5-flash");
     this.abortController = new AbortController();
 
     try {

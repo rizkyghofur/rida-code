@@ -111,8 +111,8 @@ export function getWebviewHtml(
       word-break: break-word;
     }
     .msg.user {
-      background: rgba(14, 99, 156, 0.22);
-      border: 1px solid rgba(14, 99, 156, 0.35);
+      background: #262627;
+      border: 1px solid rgba(255, 255, 255, 0.1);
       align-self: flex-end;
       max-width: 92%;
     }
@@ -123,6 +123,20 @@ export function getWebviewHtml(
       align-self: flex-start;
       max-width: 100%;
     }
+    .user-msg-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 3px;
+      max-width: 92%;
+      align-self: flex-end;
+    }
+    .user-msg-actions {
+      display: flex;
+      gap: 4px;
+      opacity: 0.85;
+    }
+    .user-msg-wrap:hover .user-msg-actions { opacity: 1; }
     .msg.assistant pre {
       background: #141414;
       border: 1px solid var(--border);
@@ -262,9 +276,11 @@ export function getWebviewHtml(
       font-weight: 500;
     }
     .msg.error {
-      background: rgba(244, 67, 54, 0.14);
-      border: 1px solid rgba(244, 67, 54, 0.35);
-      color: #ff8a80;
+      background: transparent;
+      border: none;
+      padding: 4px 2px;
+      color: #f87171;
+      align-self: flex-start;
     }
     .tool-card {
       font-size: 11px;
@@ -533,6 +549,7 @@ export function getWebviewHtml(
     <div class="drawer-top">
       <button class="drawer-close" id="btnCloseDrawer" title="Close">✕</button>
       <button class="new-conv-btn" id="btnNewConv">+ New Conversation</button>
+      <input id="convSearchInput" placeholder="Search conversations..." style="width:100%;background:var(--card-bg);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;outline:none;" />
     </div>
     <div style="font-size:11px;color:var(--muted);padding:10px 12px 2px;font-weight:600;">Conversations</div>
     <div class="drawer-list" id="convList"></div>
@@ -545,6 +562,9 @@ export function getWebviewHtml(
     <div class="header-left">
       <button class="ghost-btn" id="btnOpenDrawer" title="Conversations" style="padding:4px;">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+      </button>
+      <button class="ghost-btn" id="btnSearchConvs" title="Search Conversations" style="padding:4px;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       </button>
       <span id="headerTitle">New Conversation</span>
     </div>
@@ -734,6 +754,8 @@ export function getWebviewHtml(
     const btnMic = document.getElementById('btnMic');
     const historyDrawer = document.getElementById('historyDrawer');
     const convListEl = document.getElementById('convList');
+    const convSearchInput = document.getElementById('convSearchInput');
+    let allConversations = [];
 
     let isBusy = false;
     let attachments = [];
@@ -752,20 +774,29 @@ export function getWebviewHtml(
     }
 
     function renderConversations(convs) {
+      allConversations = convs || [];
+      const q = (convSearchInput.value || '').toLowerCase();
       convListEl.innerHTML = '';
-      (convs || []).forEach((c) => {
-        const row = document.createElement('div');
-        row.className = 'conv-item' + (c.id === currentConvId ? ' active' : '');
-        row.innerHTML = '<span class="conv-title">' + c.title + '</span><span class="conv-time">' + formatRelTime(c.updatedAt) + '</span>';
-        row.onclick = () => {
-          vscode.postMessage({ type: 'loadConversation', id: c.id });
-          historyDrawer.classList.remove('visible');
-        };
-        convListEl.appendChild(row);
-      });
+      allConversations
+        .filter((c) => !q || String(c.title || '').toLowerCase().includes(q))
+        .forEach((c) => {
+          const row = document.createElement('div');
+          row.className = 'conv-item' + (c.id === currentConvId ? ' active' : '');
+          row.innerHTML = '<span class="conv-title">' + c.title + '</span><span class="conv-time">' + formatRelTime(c.updatedAt) + '</span>';
+          row.onclick = () => {
+            vscode.postMessage({ type: 'loadConversation', id: c.id });
+            historyDrawer.classList.remove('visible');
+          };
+          convListEl.appendChild(row);
+        });
     }
 
+    convSearchInput.oninput = () => renderConversations(allConversations);
     document.getElementById('btnOpenDrawer').onclick = () => historyDrawer.classList.add('visible');
+    document.getElementById('btnSearchConvs').onclick = () => {
+      historyDrawer.classList.add('visible');
+      convSearchInput.focus();
+    };
     document.getElementById('btnCloseDrawer').onclick = () => historyDrawer.classList.remove('visible');
     document.getElementById('btnNewConv').onclick = () => {
       vscode.postMessage({ type: 'newConversation' });
@@ -807,9 +838,135 @@ export function getWebviewHtml(
 
     let streamingEl = null;
     let streamingText = '';
+    let userMsgCounter = 0;
 
     function addMessage(role, text) {
       if (welcomeScreen) welcomeScreen.style.display = 'none';
+      if (role === 'user') {
+        const idx = userMsgCounter++;
+        const wrap = document.createElement('div');
+        wrap.className = 'user-msg-wrap';
+        if (role === 'error') {
+        const raw = String(text || '');
+        let cleanMsg = raw;
+        const jsonIdx = raw.indexOf('{');
+        if (jsonIdx >= 0) {
+          try {
+            const parsed = JSON.parse(raw.slice(jsonIdx));
+            if (parsed && parsed.error && parsed.error.message) {
+              cleanMsg = parsed.error.message;
+            }
+          } catch {
+            // Keep raw message
+          }
+        }
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:flex-start;';
+        const div = document.createElement('div');
+        div.className = 'msg error';
+        div.textContent = cleanMsg;
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:6px;';
+        const copyErrBtn = document.createElement('button');
+        copyErrBtn.className = 'ghost-btn';
+        copyErrBtn.textContent = 'Copy error';
+        copyErrBtn.onclick = () => navigator.clipboard?.writeText(raw);
+        const retryBtn = document.createElement('button');
+        retryBtn.className = 'ghost-btn';
+        retryBtn.textContent = 'Retry';
+        retryBtn.onclick = () => {
+          wrap.remove();
+          isBusy = true;
+          btnSend.classList.add('busy');
+          showThinking();
+          vscode.postMessage({ type: 'retryLastTurn' });
+        };
+        actions.appendChild(copyErrBtn);
+        actions.appendChild(retryBtn);
+        wrap.appendChild(div);
+        wrap.appendChild(actions);
+        messagesEl.appendChild(wrap);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return div;
+      }
+      const div = document.createElement('div');
+        div.className = 'msg user';
+        div.style.maxWidth = '100%';
+        div.textContent = text;
+        const actions = document.createElement('div');
+        actions.className = 'user-msg-actions';
+
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'ghost-btn';
+        copyBtn.title = 'Copy';
+        copyBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+        copyBtn.onclick = () => navigator.clipboard?.writeText(text);
+
+        const undoBtn = document.createElement('button');
+        undoBtn.className = 'ghost-btn';
+        undoBtn.title = 'Undo to this point';
+        undoBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
+        undoBtn.onclick = () => {
+          while (wrap.nextSibling) wrap.nextSibling.remove();
+          wrap.remove();
+          userMsgCounter = idx;
+          promptInput.value = text;
+          autoResize();
+          promptInput.focus();
+          vscode.postMessage({ type: 'undoToPoint', userIndex: idx });
+        };
+
+        actions.appendChild(copyBtn);
+        actions.appendChild(undoBtn);
+        wrap.appendChild(div);
+        wrap.appendChild(actions);
+        messagesEl.appendChild(wrap);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return div;
+      }
+      if (role === 'error') {
+        const raw = String(text || '');
+        let cleanMsg = raw;
+        const jsonIdx = raw.indexOf('{');
+        if (jsonIdx >= 0) {
+          try {
+            const parsed = JSON.parse(raw.slice(jsonIdx));
+            if (parsed && parsed.error && parsed.error.message) {
+              cleanMsg = parsed.error.message;
+            }
+          } catch {
+            // Keep raw message
+          }
+        }
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:flex-start;';
+        const div = document.createElement('div');
+        div.className = 'msg error';
+        div.textContent = cleanMsg;
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:6px;';
+        const copyErrBtn = document.createElement('button');
+        copyErrBtn.className = 'ghost-btn';
+        copyErrBtn.textContent = 'Copy error';
+        copyErrBtn.onclick = () => navigator.clipboard?.writeText(raw);
+        const retryBtn = document.createElement('button');
+        retryBtn.className = 'ghost-btn';
+        retryBtn.textContent = 'Retry';
+        retryBtn.onclick = () => {
+          wrap.remove();
+          isBusy = true;
+          btnSend.classList.add('busy');
+          showThinking();
+          vscode.postMessage({ type: 'retryLastTurn' });
+        };
+        actions.appendChild(copyErrBtn);
+        actions.appendChild(retryBtn);
+        wrap.appendChild(div);
+        wrap.appendChild(actions);
+        messagesEl.appendChild(wrap);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return div;
+      }
       const div = document.createElement('div');
       div.className = 'msg ' + role;
       if (role === 'assistant') {
@@ -823,6 +980,49 @@ export function getWebviewHtml(
     }
 
     function addToolCard(text) {
+      if (role === 'error') {
+        const raw = String(text || '');
+        let cleanMsg = raw;
+        const jsonIdx = raw.indexOf('{');
+        if (jsonIdx >= 0) {
+          try {
+            const parsed = JSON.parse(raw.slice(jsonIdx));
+            if (parsed && parsed.error && parsed.error.message) {
+              cleanMsg = parsed.error.message;
+            }
+          } catch {
+            // Keep raw message
+          }
+        }
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:flex-start;';
+        const div = document.createElement('div');
+        div.className = 'msg error';
+        div.textContent = cleanMsg;
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:6px;';
+        const copyErrBtn = document.createElement('button');
+        copyErrBtn.className = 'ghost-btn';
+        copyErrBtn.textContent = 'Copy error';
+        copyErrBtn.onclick = () => navigator.clipboard?.writeText(raw);
+        const retryBtn = document.createElement('button');
+        retryBtn.className = 'ghost-btn';
+        retryBtn.textContent = 'Retry';
+        retryBtn.onclick = () => {
+          wrap.remove();
+          isBusy = true;
+          btnSend.classList.add('busy');
+          showThinking();
+          vscode.postMessage({ type: 'retryLastTurn' });
+        };
+        actions.appendChild(copyErrBtn);
+        actions.appendChild(retryBtn);
+        wrap.appendChild(div);
+        wrap.appendChild(actions);
+        messagesEl.appendChild(wrap);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return div;
+      }
       const div = document.createElement('div');
       div.className = 'tool-card';
       div.textContent = text;
@@ -922,16 +1122,33 @@ export function getWebviewHtml(
       sendNow(payload);
     }
 
+    function setBusyState(busy) {
+      isBusy = busy;
+      btnSend.classList.toggle('busy', busy);
+      const icon = document.getElementById('sendIcon');
+      if (busy) {
+        icon.innerHTML = '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>';
+        btnSend.title = 'Stop generation';
+      } else {
+        icon.innerHTML = '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>';
+        btnSend.title = 'Send (or Queue while busy)';
+      }
+    }
+
     function sendNow(payload) {
-      isBusy = true;
-      btnSend.classList.add('busy');
-      btnSend.title = 'Queue message (or click Stop in header)';
+      setBusyState(true);
       addMessage('user', payload.text || '[Attachments]');
       showThinking();
       vscode.postMessage({ type: 'sendMessage', text: payload.text, attachments: payload.attachments });
     }
 
-    btnSend.onclick = dispatchOrQueue;
+    btnSend.onclick = () => {
+      if (isBusy && !promptInput.value.trim() && attachments.length === 0) {
+        vscode.postMessage({ type: 'stopGeneration' });
+        return;
+      }
+      dispatchOrQueue();
+    };
 
     document.getElementById('btnPlus').onclick = (e) => {
       e.stopPropagation();
@@ -983,80 +1200,112 @@ export function getWebviewHtml(
     const thinkingPopover = document.getElementById('thinkingPopover');
     let availableModels = [];
     let unavailableReason = 'Set API Key in Settings';
-    let currentEffort = 'Medium';
+    let effortByModel = {};
+    let hoveredModelId = '';
+
+    function getEffortFor(modelId) {
+      return effortByModel[modelId] || 'Medium';
+    }
     let turnStartTime = 0;
     let currentTurnSteps = [];
     let lastCommandText = '';
     let thinkingEl = null;
+    let workTimer = null;
+    let workStepsEl = null;
+    let workLabelEl = null;
 
     function showThinking() {
-      removeThinking();
+      if (workTimer) { clearInterval(workTimer); workTimer = null; }
       turnStartTime = Date.now();
       currentTurnSteps = [];
-      thinkingEl = document.createElement('div');
-      thinkingEl.className = 'thinking-row';
-      thinkingEl.textContent = 'Thinking...';
-      messagesEl.appendChild(thinkingEl);
-      messagesEl.scrollTop = messagesEl.scrollHeight;
-    }
-
-    function removeThinking() {
-      if (thinkingEl) {
-        thinkingEl.remove();
-        thinkingEl = null;
-      }
-    }
-
-    function renderWorkedBlock() {
-      const elapsed = Math.max(1, Math.round((Date.now() - turnStartTime) / 1000));
       const block = document.createElement('div');
       block.className = 'worked-block';
       const toggle = document.createElement('button');
       toggle.className = 'worked-toggle';
-      toggle.textContent = 'Worked for ' + elapsed + 's ⌄';
-      const stepsDiv = document.createElement('div');
-      stepsDiv.className = 'worked-steps';
-      if (currentTurnSteps.length === 0) {
-        const s = document.createElement('div');
-        s.textContent = 'Generated response';
-        stepsDiv.appendChild(s);
+      workLabelEl = document.createElement('span');
+      workLabelEl.className = 'thinking-row';
+      workLabelEl.style.padding = '0';
+      workLabelEl.textContent = 'Thinking... 0s';
+      const chev = document.createElement('span');
+      chev.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;';
+      chev.innerHTML = '<svg class="worked-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+      toggle.appendChild(workLabelEl);
+      toggle.appendChild(chev);
+
+      const stepsEl = document.createElement('div');
+      stepsEl.className = 'worked-steps';
+      workStepsEl = stepsEl;
+      toggle.onclick = () => {
+        const isOpen = stepsEl.classList.toggle('open');
+        const svg = toggle.querySelector('.worked-chev');
+        if (svg) svg.style.transform = isOpen ? 'rotate(90deg)' : 'rotate(0deg)';
+      };
+      block.appendChild(toggle);
+      block.appendChild(stepsEl);
+      messagesEl.appendChild(block);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      thinkingEl = block;
+
+      workTimer = setInterval(() => {
+        if (!workLabelEl) return;
+        const sec = Math.floor((Date.now() - turnStartTime) / 1000);
+        workLabelEl.textContent = 'Thinking... ' + sec + 's';
+      }, 1000);
+    }
+
+    function appendLiveStep(step) {
+      currentTurnSteps.push(step);
+      if (!workStepsEl) return;
+      const s = document.createElement('div');
+      if (typeof step === 'string') {
+        s.textContent = step;
+      } else if (step.type === 'command') {
+        const cmdToggle = document.createElement('div');
+        cmdToggle.style.cursor = 'pointer';
+        cmdToggle.textContent = 'Ran ' + step.command + ' ⌄';
+        const logPre = document.createElement('pre');
+        logPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;';
+        logPre.textContent = '$ ' + step.command + '\\n' + (step.stdout || '') + (step.stderr ? '\\n' + step.stderr : '');
+        cmdToggle.onclick = () => {
+          logPre.style.display = logPre.style.display === 'none' ? 'block' : 'none';
+        };
+        s.appendChild(cmdToggle);
+        s.appendChild(logPre);
       } else {
-        currentTurnSteps.forEach((step) => {
-          const s = document.createElement('div');
-          if (typeof step === 'string') {
-            s.textContent = step;
-          } else if (step.type === 'command') {
-            const cmdToggle = document.createElement('div');
-            cmdToggle.style.cursor = 'pointer';
-            cmdToggle.textContent = 'Ran ' + step.command + ' ⌄';
-            const logPre = document.createElement('pre');
-            logPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;';
-            logPre.textContent = '$ ' + step.command + '\\n' + (step.stdout || '') + (step.stderr ? '\\n' + step.stderr : '');
-            cmdToggle.onclick = () => {
-              logPre.style.display = logPre.style.display === 'none' ? 'block' : 'none';
-            };
-            s.appendChild(cmdToggle);
-            s.appendChild(logPre);
-          } else {
-            s.style.cursor = 'pointer';
-            s.innerHTML =
-              'Edited <strong>' + step.file + '</strong> ' +
-              '<span style="color:#4ade80;">+' + step.added + '</span> ' +
-              '<span style="color:#f87171;">-' + step.removed + '</span>';
-            s.onclick = () => vscode.postMessage({
-              type: 'openDiff',
-              path: step.path,
-              beforeContent: step.beforeContent,
-              afterContent: step.afterContent
-            });
-          }
-          stepsDiv.appendChild(s);
+        s.style.cursor = 'pointer';
+        s.innerHTML =
+          'Edited <strong>' + step.file + '</strong> ' +
+          '<span style="color:#4ade80;">+' + step.added + '</span> ' +
+          '<span style="color:#f87171;">-' + step.removed + '</span>';
+        s.onclick = () => vscode.postMessage({
+          type: 'openDiff',
+          path: step.path,
+          beforeContent: step.beforeContent,
+          afterContent: step.afterContent
         });
       }
-      toggle.onclick = () => stepsDiv.classList.toggle('open');
-      block.appendChild(toggle);
-      block.appendChild(stepsDiv);
-      messagesEl.appendChild(block);
+      workStepsEl.appendChild(s);
+    }
+
+    function removeThinking() {
+      if (workTimer) { clearInterval(workTimer); workTimer = null; }
+      if (workLabelEl) {
+        const elapsed = Math.max(1, Math.round((Date.now() - turnStartTime) / 1000));
+        workLabelEl.classList.remove('thinking-row');
+        workLabelEl.textContent = 'Worked for ' + elapsed + 's';
+      }
+      if (workStepsEl && currentTurnSteps.length === 0) {
+        const s = document.createElement('div');
+        s.textContent = 'Generated response';
+        workStepsEl.appendChild(s);
+      }
+      thinkingEl = null;
+      workLabelEl = null;
+      workStepsEl = null;
+    }
+
+    function renderWorkedBlock() {
+      // Handled live by showThinking() + removeThinking()
     }
 
     function supportsThinking(modelId, label) {
@@ -1066,18 +1315,25 @@ export function getWebviewHtml(
     }
 
     function updateModelPillLabel(label) {
-      activeModelLabel.textContent = supportsThinking(currentModel, label) ? label + ' ' + currentEffort : label;
+      activeModelLabel.textContent = supportsThinking(currentModel, label)
+        ? label + ' ' + getEffortFor(currentModel)
+        : label;
     }
 
     thinkingPopover.querySelectorAll('.popover-item').forEach((el) => {
       el.onclick = (e) => {
         e.stopPropagation();
-        currentEffort = el.dataset.effort;
+        const targetId = hoveredModelId || currentModel;
+        const effort = el.dataset.effort;
+        effortByModel[targetId] = effort;
+        currentModel = targetId;
         thinkingPopover.querySelectorAll('.effort-check').forEach((c) => (c.textContent = ''));
         el.querySelector('.effort-check').textContent = '✓';
-        vscode.postMessage({ type: 'setThinkingEffort', effort: currentEffort });
+        vscode.postMessage({ type: 'setModel', model: currentModel });
+        vscode.postMessage({ type: 'setThinkingEffort', effort });
         const found = availableModels.find((m) => m.id === currentModel);
         if (found) updateModelPillLabel(found.label);
+        renderModels();
         closePopovers();
       };
     });
@@ -1100,11 +1356,17 @@ export function getWebviewHtml(
         const infoHtml = desc && desc.toLowerCase() !== String(m.label || '').toLowerCase()
           ? ' <span class="info-icon" title="' + desc.replace(/"/g, '&quot;') + '">i</span>'
           : '';
+        const modelEffort = getEffortFor(m.id);
         item.innerHTML =
-          '<span class="popover-item-left">' + GEMINI_SVG + ' ' + m.label + (hasThink ? ' <span style="opacity:0.6;font-size:11px;">' + currentEffort + '</span>' : '') + infoHtml + '</span>' +
+          '<span class="popover-item-left">' + GEMINI_SVG + ' ' + m.label + (hasThink ? ' <span style="opacity:0.6;font-size:11px;">' + modelEffort + '</span>' : '') + infoHtml + '</span>' +
           '<span class="model-check">' + (m.id === currentModel ? '✓' : (hasThink ? '›' : '')) + '</span>';
         item.onmouseenter = () => {
           if (hasThink) {
+            hoveredModelId = m.id;
+            const eff = getEffortFor(m.id);
+            thinkingPopover.querySelectorAll('.popover-item').forEach((el) => {
+              el.querySelector('.effort-check').textContent = el.dataset.effort === eff ? '✓' : '';
+            });
             const rect = item.getBoundingClientRect();
             thinkingPopover.style.top = Math.min(rect.top, window.innerHeight - 170) + 'px';
             thinkingPopover.style.left = Math.min(rect.right + 6, window.innerWidth - 165) + 'px';
@@ -1118,6 +1380,7 @@ export function getWebviewHtml(
           updateModelPillLabel(m.label);
           renderModels();
           vscode.postMessage({ type: 'setModel', model: currentModel });
+          vscode.postMessage({ type: 'setThinkingEffort', effort: getEffortFor(currentModel) });
           closePopovers();
         };
         modelListEl.appendChild(item);
@@ -1171,42 +1434,55 @@ export function getWebviewHtml(
     btnWelcomeSettings.onclick = () => vscode.postMessage({ type: 'openSettings' });
     document.getElementById('btnClear').onclick = () => vscode.postMessage({ type: 'clearChat' });
 
-    btnMic.onclick = () => {
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SpeechRecognition) {
-        addMessage('error', 'SpeechRecognition is not supported in this VS Code webview.');
+    let mediaRecorder = null;
+    let audioChunks = [];
+
+    btnMic.onclick = async () => {
+      if (isRecording && mediaRecorder) {
+        mediaRecorder.stop();
         return;
       }
-      if (isRecording && recognition) {
-        recognition.stop();
-        return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder.onstart = () => {
+          isRecording = true;
+          btnMic.classList.add('recording');
+        };
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) audioChunks.push(e.data);
+        };
+        mediaRecorder.onstop = () => {
+          isRecording = false;
+          btnMic.classList.remove('recording');
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const b64 = String(reader.result || '').split(',')[1] || '';
+            if (b64) {
+              vscode.postMessage({ type: 'transcribeAudio', mimeType: blob.type || 'audio/webm', base64Data: b64 });
+            }
+          };
+          reader.readAsDataURL(blob);
+        };
+        mediaRecorder.start();
+      } catch (err) {
+        addMessage('error', 'Microphone access denied or unavailable: ' + (err && err.message ? err.message : err));
       }
-      recognition = new SpeechRecognition();
-      recognition.lang = 'id-ID';
-      recognition.interimResults = false;
-      recognition.onstart = () => {
-        isRecording = true;
-        btnMic.classList.add('recording');
-      };
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript;
-        promptInput.value += (promptInput.value ? ' ' : '') + transcript;
-        autoResize();
-      };
-      recognition.onerror = () => {
-        isRecording = false;
-        btnMic.classList.remove('recording');
-      };
-      recognition.onend = () => {
-        isRecording = false;
-        btnMic.classList.remove('recording');
-      };
-      recognition.start();
     };
 
     window.addEventListener('message', (event) => {
       const msg = event.data;
       switch (msg.type) {
+        case 'audioTranscribed':
+          if (msg.text) {
+            promptInput.value += (promptInput.value ? ' ' : '') + msg.text;
+            autoResize();
+            promptInput.focus();
+          }
+          break;
         case 'init':
           if (msg.pcName) pcName = msg.pcName;
           updateWelcome(Boolean(msg.hasKey));
@@ -1253,7 +1529,50 @@ export function getWebviewHtml(
             return;
           }
           msg.items.forEach((item) => {
-            const div = document.createElement('div');
+            if (role === 'error') {
+        const raw = String(text || '');
+        let cleanMsg = raw;
+        const jsonIdx = raw.indexOf('{');
+        if (jsonIdx >= 0) {
+          try {
+            const parsed = JSON.parse(raw.slice(jsonIdx));
+            if (parsed && parsed.error && parsed.error.message) {
+              cleanMsg = parsed.error.message;
+            }
+          } catch {
+            // Keep raw message
+          }
+        }
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:flex-start;';
+        const div = document.createElement('div');
+        div.className = 'msg error';
+        div.textContent = cleanMsg;
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:6px;';
+        const copyErrBtn = document.createElement('button');
+        copyErrBtn.className = 'ghost-btn';
+        copyErrBtn.textContent = 'Copy error';
+        copyErrBtn.onclick = () => navigator.clipboard?.writeText(raw);
+        const retryBtn = document.createElement('button');
+        retryBtn.className = 'ghost-btn';
+        retryBtn.textContent = 'Retry';
+        retryBtn.onclick = () => {
+          wrap.remove();
+          isBusy = true;
+          btnSend.classList.add('busy');
+          showThinking();
+          vscode.postMessage({ type: 'retryLastTurn' });
+        };
+        actions.appendChild(copyErrBtn);
+        actions.appendChild(retryBtn);
+        wrap.appendChild(div);
+        wrap.appendChild(actions);
+        messagesEl.appendChild(wrap);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return div;
+      }
+      const div = document.createElement('div');
             div.className = 'popover-item';
             div.innerHTML = '<span>@' + item.label + '</span><span style="opacity:0.6">' + item.kind + '</span>';
             div.onclick = () => {
@@ -1275,13 +1594,12 @@ export function getWebviewHtml(
           } else if (msg.name === 'run_command') {
             lastCommandText = String((msg.args && msg.args.command) || '');
           } else if (msg.name !== 'edit_file' && msg.name !== 'write_file') {
-            currentTurnSteps.push(msg.name + ' ' + JSON.stringify(msg.args));
+            appendLiveStep(msg.name + ' ' + JSON.stringify(msg.args));
           }
-          if (thinkingEl) thinkingEl.textContent = 'Running ' + msg.name + '...';
           break;
         case 'toolResult':
           if (msg.name === 'run_command' && msg.result) {
-            currentTurnSteps.push({
+            appendLiveStep({
               type: 'command',
               command: lastCommandText,
               stdout: msg.result.stdout || '',
@@ -1304,7 +1622,7 @@ export function getWebviewHtml(
               beforeContent: msg.result.beforeContent || '',
               afterContent: msg.result.afterContent || ''
             };
-            currentTurnSteps.push(entry);
+            appendLiveStep(entry);
             const existingIdx = pendingChanges.findIndex((c) => c.path === p);
             if (existingIdx >= 0) pendingChanges[existingIdx].afterContent = entry.afterContent;
             else pendingChanges.push(entry);
@@ -1339,8 +1657,7 @@ export function getWebviewHtml(
           addMessage('error', msg.error);
           break;
         case 'turnComplete':
-          isBusy = false;
-          btnSend.classList.remove('busy');
+          setBusyState(false);
           if (messageQueue.length > 0) {
             const next = messageQueue.shift();
             renderQueue();
@@ -1358,11 +1675,13 @@ export function getWebviewHtml(
           currentConvId = msg.id;
           if (msg.title) headerTitle.textContent = msg.title;
           messagesEl.innerHTML = '';
+          userMsgCounter = 0;
           (msg.messages || []).forEach((m) => addMessage(m.role, m.text));
           break;
         case 'chatCleared':
           if (msg.currentConvId) currentConvId = msg.currentConvId;
           messagesEl.innerHTML = '';
+          userMsgCounter = 0;
           if (welcomeScreen) {
             welcomeScreen.style.display = 'flex';
             messagesEl.appendChild(welcomeScreen);
