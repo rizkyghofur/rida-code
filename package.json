@@ -4,6 +4,11 @@
   "description": "VS Code coding agent powered by the official Gemini API (API Key only, no Google login).",
   "version": "0.1.0",
   "publisher": "rida-code",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rizkyghofur/rida-code"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -67,7 +72,8 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test out/test/runTests.js"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
