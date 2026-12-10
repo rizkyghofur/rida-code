@@ -80,6 +80,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             id: c.id,
             title: c.title,
             updatedAt: c.updatedAt,
+            searchText: (c.uiMessages || []).map((m) => m.text).join(" "),
           }));
           this.view?.webview.postMessage({
             type: "init",
@@ -557,6 +558,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       id: c.id,
       title: c.title,
       updatedAt: c.updatedAt,
+      searchText: (c.uiMessages || []).map((m) => m.text).join(" "),
     }));
     this.view?.webview.postMessage({
       type: "conversationsList",
