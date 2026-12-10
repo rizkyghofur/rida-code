@@ -7,6 +7,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import {
   ConversationMessage,
   ConversationRecord,
+  SavedAttachmentRef,
   buildCustomizationsPrompt,
   getConversations,
   getGeneralSettings,
@@ -715,9 +716,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       }
     }
 
+    const savedAttachments: SavedAttachmentRef[] = attachments.map((a) => ({
+      type: a.type,
+      label: a.label,
+      pathOrUrl: a.pathOrUrl,
+    }));
     userParts.unshift({ text: fullPrompt });
     this.history.push({ role: "user", parts: userParts });
-    this.uiMessages.push({ role: "user", text: text || "[Attachments]" });
+    this.uiMessages.push({
+      role: "user",
+      text: text || "[Attachments]",
+      attachments: savedAttachments.length ? savedAttachments : undefined,
+    });
     await this.executeCurrentHistory();
   }
 
@@ -797,6 +807,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                 title: "Called MCP tool",
                 detail: JSON.stringify(res, null, 2).slice(0, 1500)
               });
+            } else if (name === "write_artifact" && res.success) {
+              const ap = String(res.path || "");
+              const fn = String(res.filename || path.basename(ap));
+              turnSteps.push({
+                type: "detail",
+                filePath: ap,
+                title: `Created Artifact: ${fn}`,
+                detail: `Stored in conversation artifacts: ${ap}`
+              });
             } else if (name === "generate_image" && res.success) {
               const gp = String(res.path || "");
               turnSteps.push({
@@ -827,6 +846,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         buildCustomizationsPrompt(this.context),
         this.thinkingEffort,
         getGeneralSettings(this.context).permissionPreset,
+        path.join(this.context.globalStorageUri.fsPath, "artifacts", this.currentConvId),
       );
 
       this.history = result.updatedHistory;

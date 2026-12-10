@@ -902,12 +902,29 @@ export function getWebviewHtml(
     let streamingText = '';
     let userMsgCounter = 0;
 
-    function addMessage(role, text) {
+    function addMessage(role, text, msgAttachments) {
       if (welcomeScreen) welcomeScreen.style.display = 'none';
       if (role === 'user') {
         const idx = userMsgCounter++;
         const wrap = document.createElement('div');
         wrap.className = 'user-msg-wrap';
+        if (Array.isArray(msgAttachments) && msgAttachments.length > 0) {
+          const attRow = document.createElement('div');
+          attRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;';
+          msgAttachments.forEach((att) => {
+            const b = document.createElement('button');
+            b.className = 'att-badge';
+            b.style.cssText = 'border:none;cursor:pointer;';
+            b.textContent = att.label;
+            b.title = att.pathOrUrl;
+            b.onclick = () => {
+              if (att.type === 'url') vscode.postMessage({ type: 'openBrowser', url: att.pathOrUrl });
+              else vscode.postMessage({ type: 'openFile', path: att.pathOrUrl });
+            };
+            attRow.appendChild(b);
+          });
+          wrap.appendChild(attRow);
+        }
         if (role === 'error') {
         const raw = String(text || '');
         let cleanMsg = raw;
@@ -1196,7 +1213,7 @@ export function getWebviewHtml(
 
     function sendNow(payload) {
       setBusyState(true);
-      addMessage('user', payload.text || '[Attachments]');
+      addMessage('user', payload.text || '[Attachments]', payload.attachments);
       showThinking();
       vscode.postMessage({ type: 'sendMessage', text: payload.text, attachments: payload.attachments });
     }
@@ -1881,6 +1898,15 @@ export function getWebviewHtml(
               title: 'Called MCP tool',
               detail: JSON.stringify(msg.result, null, 2).slice(0, 1500)
             });
+          } else if (msg.name === 'write_artifact' && msg.result && msg.result.success) {
+            const ap = String(msg.result.path || '');
+            const fn = String(msg.result.filename || ap.split(/[\\\\/]/).pop() || 'artifact.md');
+            appendLiveStep({
+              type: 'detail',
+              filePath: ap,
+              title: 'Created Artifact: ' + fn,
+              detail: 'Stored in conversation artifacts: ' + ap
+            });
           } else if (msg.name === 'generate_image' && msg.result && msg.result.success && msg.result.imageDataUrl) {
             const gp = String(msg.result.path || '');
             appendLiveStep({
@@ -1982,7 +2008,7 @@ export function getWebviewHtml(
             if (m.role === 'assistant' && m.workMeta) {
               renderSavedWorkMeta(m.workMeta);
             }
-            addMessage(m.role, m.text);
+            addMessage(m.role, m.text, m.attachments);
             if (m.role === 'assistant') {
               renderAssistantTurnFooter((m.workMeta && m.workMeta.steps) || [], m.text, m.timestamp);
             }
