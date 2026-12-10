@@ -33,7 +33,8 @@ export async function runGeminiAgentTurn(
   signal?: AbortSignal,
   customInstructions?: string,
   thinkingEffort?: string,
-  permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo'
+  permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo',
+  artifactDir?: string
 ): Promise<{ reply: string; updatedHistory: GeminiContent[] }> {
   const workingHistory: GeminiContent[] = [...history];
   const maxSteps = 10;
@@ -141,7 +142,7 @@ export async function runGeminiAgentTurn(
     for (const part of functionCalls) {
       const fc = part.functionCall!;
       callbacks.onToolCall(fc.name, fc.args || {});
-      const result = await executeTool(fc.name, fc.args || {}, permissionPreset, apiKey);
+      const result = await executeTool(fc.name, fc.args || {}, permissionPreset, apiKey, artifactDir);
       callbacks.onToolResult(fc.name, result);
       responseParts.push({
         functionResponse: {

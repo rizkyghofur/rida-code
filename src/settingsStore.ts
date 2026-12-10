@@ -153,10 +153,17 @@ export async function saveAppearanceSettings(
   await context.globalState.update(APPEARANCE_KEY, settings);
 }
 
+export interface SavedAttachmentRef {
+  type: 'file' | 'folder' | 'url';
+  label: string;
+  pathOrUrl: string;
+}
+
 export interface ConversationMessage {
   role: 'user' | 'assistant' | 'error';
   text: string;
   timestamp?: number;
+  attachments?: SavedAttachmentRef[];
   workMeta?: {
     label: string;
     steps: unknown[];

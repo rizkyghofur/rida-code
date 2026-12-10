@@ -120,6 +120,18 @@ export const GEMINI_TOOLS = [
           },
           required: ['role', 'prompt']
         }
+      },
+      {
+        name: 'write_artifact',
+        description: 'Create a conversation-only markdown/report artifact stored outside the user project directory.',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            filename: { type: 'STRING', description: 'Artifact filename (e.g. plan.md, report.md).' },
+            content: { type: 'STRING', description: 'Full markdown content of the artifact.' }
+          },
+          required: ['filename', 'content']
+        }
       }
     ]
   }
@@ -137,7 +149,8 @@ export async function executeTool(
   name: string,
   args: Record<string, unknown>,
   permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo',
-  apiKey?: string
+  apiKey?: string,
+  artifactDir?: string
 ): Promise<Record<string, unknown>> {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
 
@@ -296,6 +309,17 @@ export async function executeTool(
           path: outPath,
           imageDataUrl: `data:${imgPart.inlineData.mimeType};base64,${imgPart.inlineData.data}`
         };
+      }
+
+      case 'write_artifact': {
+        if (!artifactDir) {
+          return { success: false, error: 'Artifact directory unavailable.' };
+        }
+        const safeName = path.basename(String(args.filename || 'artifact.md'));
+        const outPath = path.join(artifactDir, safeName);
+        await fs.promises.mkdir(artifactDir, { recursive: true });
+        await fs.promises.writeFile(outPath, String(args.content ?? ''), 'utf8');
+        return { success: true, path: outPath, filename: safeName, isArtifact: true };
       }
 
       case 'call_mcp_tool': {
