@@ -241,7 +241,12 @@ export async function executeTool(
       case 'grep_search': {
         const baseDir = resolveWorkspacePath(String(args.path || '.'));
         const pattern = String(args.pattern || '');
-        const regex = new RegExp(pattern, 'i');
+        let regex: RegExp;
+        try {
+          regex = new RegExp(pattern, 'i');
+        } catch {
+          regex = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        }
         const matches: Array<{ file: string; line: number; text: string }> = [];
 
         const walk = async (dir: string): Promise<void> => {
