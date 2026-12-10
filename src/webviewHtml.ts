@@ -1285,6 +1285,21 @@ export function getWebviewHtml(
       const s = document.createElement('div');
       if (typeof step === 'string') {
         s.textContent = step;
+      } else if (step.type === 'detail') {
+        const detToggle = document.createElement('div');
+        detToggle.style.cssText = 'cursor:pointer;display:inline-flex;align-items:center;gap:4px;';
+        detToggle.innerHTML = '<span>' + escapeHtml(step.title) + '</span><svg class="cmd-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+        const detPre = document.createElement('pre');
+        detPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;';
+        detPre.textContent = step.detail || '';
+        detToggle.onclick = () => {
+          const open = detPre.style.display === 'none';
+          detPre.style.display = open ? 'block' : 'none';
+          const c = detToggle.querySelector('.cmd-chev');
+          if (c) c.style.transform = open ? 'rotate(90deg)' : 'rotate(0deg)';
+        };
+        s.appendChild(detToggle);
+        s.appendChild(detPre);
       } else if (step.type === 'command') {
         const cmdToggle = document.createElement('div');
         cmdToggle.style.cssText = 'cursor:pointer;display:inline-flex;align-items:center;gap:4px;';
@@ -1323,7 +1338,29 @@ export function getWebviewHtml(
       workStepsEl.appendChild(createStepElement(step));
     }
 
-    function renderAssistantTurnFooter(steps, replyText) {
+    function formatAgo(ts) {
+      const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (diff < 60) return 'just now';
+      if (diff < 3600) {
+        const m = Math.floor(diff / 60);
+        return m + (m === 1 ? ' minute ago' : ' minutes ago');
+      }
+      if (diff < 86400) {
+        const h = Math.floor(diff / 3600);
+        return h + (h === 1 ? ' hour ago' : ' hours ago');
+      }
+      const d = Math.floor(diff / 86400);
+      return d + (d === 1 ? ' day ago' : ' days ago');
+    }
+
+    setInterval(() => {
+      document.querySelectorAll('.msg-time-ago').forEach((el) => {
+        const ts = Number(el.dataset.ts || 0);
+        if (ts) el.textContent = formatAgo(ts);
+      });
+    }, 30000);
+
+    function renderAssistantTurnFooter(steps, replyText, ts) {
       const fileEdits = (steps || []).filter((st) => st && typeof st === 'object' && st.path && st.file);
       if (fileEdits.length > 0) {
         const totalAdd = fileEdits.reduce((sum, f) => sum + (f.added || 0), 0);
@@ -1379,7 +1416,10 @@ export function getWebviewHtml(
       copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
       copyBtn.onclick = () => navigator.clipboard?.writeText(replyText || '');
       const timeSpan = document.createElement('span');
-      timeSpan.textContent = 'just now';
+      const msgTs = ts || Date.now();
+      timeSpan.className = 'msg-time-ago';
+      timeSpan.dataset.ts = String(msgTs);
+      timeSpan.textContent = formatAgo(msgTs);
       foot.appendChild(copyBtn);
       foot.appendChild(timeSpan);
       messagesEl.appendChild(foot);
@@ -1733,13 +1773,6 @@ export function getWebviewHtml(
             messagesEl.scrollTop = messagesEl.scrollHeight;
           } else if (msg.name === 'run_command') {
             lastCommandText = String((msg.args && msg.args.command) || '');
-          } else if (msg.name !== 'edit_file' && msg.name !== 'write_file') {
-            if (msg.name === 'read_file') appendLiveStep('Analyzed ' + shortPath(args.path));
-            else if (msg.name === 'list_dir') appendLiveStep('Listed ' + (args.path || '.'));
-            else if (msg.name === 'browser_fetch') appendLiveStep('Fetched ' + (args.url || ''));
-            else if (msg.name === 'invoke_subagent') appendLiveStep('Subagent (' + (args.role || 'helper') + ')');
-            else if (msg.name === 'call_mcp_tool') appendLiveStep('MCP ' + (args.serverName || '') + '.' + (args.toolName || ''));
-            else appendLiveStep(msg.name + ' ' + JSON.stringify(args));
           }
           break;
         }
@@ -1751,7 +1784,48 @@ export function getWebviewHtml(
               stdout: msg.result.stdout || '',
               stderr: msg.result.stderr || ''
             });
+          } else if (msg.name === 'list_dir' && msg.result) {
+            const items = msg.result.items || [];
+            const dirName = String(msg.result.path || '.').split(/[\\\\/]/).pop() || '.';
+            appendLiveStep({
+              type: 'detail',
+              title: 'Listed ' + dirName + ' (' + items.length + ' items)',
+              detail: items.map((i) => (i.type === 'dir' ? i.name + '/' : i.name)).join('\\n') || '(empty)'
+            });
+          } else if (msg.name === 'read_file' && msg.result) {
+            const fp = String(msg.result.path || '');
+            const content = String(msg.result.content || '');
+            const lines = content ? content.split('\\n').length : 0;
+            appendLiveStep({
+              type: 'detail',
+              title: 'Analyzed ' + (fp.split(/[\\\\/]/).pop() || fp) + ' (' + lines + ' lines)',
+              detail: content.slice(0, 1500)
+            });
+          } else if (msg.name === 'browser_fetch' && msg.result) {
+            appendLiveStep({
+              type: 'detail',
+              title: 'Fetched ' + String(msg.result.url || ''),
+              detail: String(msg.result.text || '').slice(0, 1500)
+            });
+          } else if (msg.name === 'invoke_subagent' && msg.result) {
+            appendLiveStep({
+              type: 'detail',
+              title: 'Subagent (' + String(msg.result.role || 'helper') + ')',
+              detail: String(msg.result.reply || msg.result.error || '').slice(0, 1500)
+            });
+          } else if (msg.name === 'call_mcp_tool' && msg.result) {
+            appendLiveStep({
+              type: 'detail',
+              title: 'Called MCP tool',
+              detail: JSON.stringify(msg.result, null, 2).slice(0, 1500)
+            });
           } else if (msg.name === 'generate_image' && msg.result && msg.result.success && msg.result.imageDataUrl) {
+            const gp = String(msg.result.path || '');
+            appendLiveStep({
+              type: 'detail',
+              title: 'Generated ' + (gp.split(/[\\\\/]/).pop() || 'image'),
+              detail: 'Saved to: ' + gp
+            });
             const img = document.createElement('img');
             img.className = 'gen-img';
             img.src = msg.result.imageDataUrl;
@@ -1812,7 +1886,7 @@ export function getWebviewHtml(
           } else {
             addMessage('assistant', msg.text);
           }
-          renderAssistantTurnFooter(stepsSnapshot, msg.text);
+          renderAssistantTurnFooter(stepsSnapshot, msg.text, msg.timestamp);
           break;
         case 'assistantError':
           setBusyState(false);
@@ -1847,7 +1921,7 @@ export function getWebviewHtml(
             }
             addMessage(m.role, m.text);
             if (m.role === 'assistant') {
-              renderAssistantTurnFooter((m.workMeta && m.workMeta.steps) || [], m.text);
+              renderAssistantTurnFooter((m.workMeta && m.workMeta.steps) || [], m.text, m.timestamp);
             }
           });
           break;
