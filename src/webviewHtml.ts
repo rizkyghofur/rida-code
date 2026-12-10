@@ -855,6 +855,10 @@ export function getWebviewHtml(
       html = html.replace(/^### (.+)$/gm, '<div style="font-weight:600;font-size:13px;margin:6px 0 2px;">$1</div>');
       html = html.replace(/^## (.+)$/gm, '<div style="font-weight:600;font-size:14px;margin:8px 0 3px;">$1</div>');
       html = html.replace(/^# (.+)$/gm, '<div style="font-weight:600;font-size:15px;margin:8px 0 4px;">$1</div>');
+      html = html.replace(/\\[([^\\]]+)\\]\\((file:\\/\\/\\/[^)]+)\\)/g, function (_m, label, href) {
+        const safeHref = href.replace(/\\\\/g, '/').replace(/\\x27/g, '');
+        return '<a href="#" style="color:#4fc3f7;text-decoration:none;" onclick="vscode.postMessage({type:\\x27openFile\\x27,path:\\x27' + safeHref + '\\x27});return false;">' + label + '</a>';
+      });
       html = html.replace(/^[-*] (.+)$/gm, '<div style="padding-left:12px;">• $1</div>');
       html = html.replace(/^([0-9]+)\\. (.+)$/gm, '<div style="padding-left:12px;">$1. $2</div>');
       return html;
@@ -1287,17 +1291,33 @@ export function getWebviewHtml(
         s.textContent = step;
       } else if (step.type === 'detail') {
         const detToggle = document.createElement('div');
-        detToggle.style.cssText = 'cursor:pointer;display:inline-flex;align-items:center;gap:4px;';
-        detToggle.innerHTML = '<span>' + escapeHtml(step.title) + '</span><svg class="cmd-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+        detToggle.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
+        const titleSpan = document.createElement('span');
+        titleSpan.textContent = step.title;
+        if (step.filePath) {
+          titleSpan.style.cssText = 'cursor:pointer;text-decoration:underline;text-decoration-color:rgba(255,255,255,0.25);';
+          titleSpan.title = 'Open file in editor';
+          titleSpan.onclick = (e) => {
+            e.stopPropagation();
+            vscode.postMessage({ type: 'openFile', path: step.filePath });
+          };
+        }
+        const chevBtn = document.createElement('span');
+        chevBtn.style.cssText = 'cursor:pointer;display:inline-flex;align-items:center;';
+        chevBtn.innerHTML = '<svg class="cmd-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+        detToggle.appendChild(titleSpan);
+        detToggle.appendChild(chevBtn);
         const detPre = document.createElement('pre');
         detPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin:4px 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;';
         detPre.textContent = step.detail || '';
-        detToggle.onclick = () => {
+        const toggleDet = () => {
           const open = detPre.style.display === 'none';
           detPre.style.display = open ? 'block' : 'none';
-          const c = detToggle.querySelector('.cmd-chev');
+          const c = chevBtn.querySelector('.cmd-chev');
           if (c) c.style.transform = open ? 'rotate(90deg)' : 'rotate(0deg)';
         };
+        chevBtn.onclick = toggleDet;
+        if (!step.filePath) detToggle.onclick = toggleDet;
         s.appendChild(detToggle);
         s.appendChild(detPre);
       } else if (step.type === 'command') {
@@ -1316,17 +1336,24 @@ export function getWebviewHtml(
         s.appendChild(cmdToggle);
         s.appendChild(logPre);
       } else {
-        s.style.cursor = 'pointer';
-        s.innerHTML =
-          'Edited <strong>' + step.file + '</strong> ' +
-          '<span style="color:#4ade80;">+' + step.added + '</span> ' +
-          '<span style="color:#f87171;">-' + step.removed + '</span>';
-        s.onclick = () => vscode.postMessage({
+        const fileBtn = document.createElement('strong');
+        fileBtn.textContent = step.file;
+        fileBtn.style.cssText = 'cursor:pointer;text-decoration:underline;text-decoration-color:rgba(255,255,255,0.25);margin:0 4px;';
+        fileBtn.title = 'Open file in editor';
+        fileBtn.onclick = () => vscode.postMessage({ type: 'openFile', path: step.path });
+        const diffBtn = document.createElement('span');
+        diffBtn.style.cursor = 'pointer';
+        diffBtn.title = 'Open diff';
+        diffBtn.innerHTML = '<span style="color:#4ade80;">+' + step.added + '</span> <span style="color:#f87171;">-' + step.removed + '</span>';
+        diffBtn.onclick = () => vscode.postMessage({
           type: 'openDiff',
           path: step.path,
           beforeContent: step.beforeContent,
           afterContent: step.afterContent
         });
+        s.appendChild(document.createTextNode('Edited '));
+        s.appendChild(fileBtn);
+        s.appendChild(diffBtn);
       }
       return s;
     }
@@ -1798,6 +1825,7 @@ export function getWebviewHtml(
             const lines = content ? content.split('\\n').length : 0;
             appendLiveStep({
               type: 'detail',
+              filePath: fp,
               title: 'Analyzed ' + (fp.split(/[\\\\/]/).pop() || fp) + ' (' + lines + ' lines)',
               detail: content.slice(0, 1500)
             });
@@ -1823,6 +1851,7 @@ export function getWebviewHtml(
             const gp = String(msg.result.path || '');
             appendLiveStep({
               type: 'detail',
+              filePath: gp,
               title: 'Generated ' + (gp.split(/[\\\\/]/).pop() || 'image'),
               detail: 'Saved to: ' + gp
             });

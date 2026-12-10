@@ -323,6 +323,26 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           SettingsPanel.show(this.context);
           break;
         }
+        case "openFile": {
+          const target = String(msg.path || "").replace(/^file:\/\/\//i, "");
+          if (target) {
+            const [rawPath, hash] = target.split("#");
+            const decoded = decodeURIComponent(rawPath);
+            const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
+            const filePath = path.isAbsolute(decoded) ? decoded : path.resolve(root, decoded);
+            const uri = vscode.Uri.file(filePath);
+            if (hash && /^L\d+/i.test(hash)) {
+              const line = Math.max(0, parseInt(hash.replace(/^L/i, ""), 10) - 1);
+              const doc = await vscode.workspace.openTextDocument(uri);
+              await vscode.window.showTextDocument(doc, {
+                selection: new vscode.Range(line, 0, line, 0)
+              });
+            } else {
+              await vscode.commands.executeCommand("vscode.open", uri);
+            }
+          }
+          break;
+        }
         case "transcribeAudio": {
           const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
           if (!apiKey) {
@@ -755,6 +775,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               const lines = content ? content.split("\n").length : 0;
               turnSteps.push({
                 type: "detail",
+                filePath: fp,
                 title: `Analyzed ${path.basename(fp) || fp} (${lines} lines)`,
                 detail: content.slice(0, 1500)
               });
@@ -780,6 +801,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               const gp = String(res.path || "");
               turnSteps.push({
                 type: "detail",
+                filePath: gp,
                 title: `Generated ${path.basename(gp) || "image"}`,
                 detail: `Saved to: ${gp}`
               });
