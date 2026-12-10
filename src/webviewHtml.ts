@@ -506,26 +506,27 @@ export function getWebviewHtml(
       border: 1px solid var(--border);
       color: var(--fg);
       border-radius: 8px;
-      padding: 7px 10px;
+      padding: 9px 12px;
       cursor: pointer;
-      font-size: 12px;
+      font-size: 13px;
+      font-weight: 500;
     }
     .new-conv-btn:hover { background: var(--hover); }
-    .drawer-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+    .drawer-list { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
     .conv-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 6px 8px;
+      padding: 9px 10px;
       border-radius: 6px;
       cursor: pointer;
-      font-size: 12px;
+      font-size: 13px;
       color: var(--fg);
     }
     .conv-item:hover { background: var(--hover); }
     .conv-item.active { background: rgba(255, 255, 255, 0.09); font-weight: 500; }
     .conv-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-    .conv-time { font-size: 10px; color: var(--muted); margin-left: 6px; }
+    .conv-time { font-size: 12px; color: var(--muted); margin-left: 8px; }
     .drawer-footer { padding: 10px; border-top: 1px solid var(--border); }
     #moreMenu {
       position: fixed;
@@ -549,12 +550,12 @@ export function getWebviewHtml(
     <div class="drawer-top">
       <button class="drawer-close" id="btnCloseDrawer" title="Close">✕</button>
       <button class="new-conv-btn" id="btnNewConv">+ New Conversation</button>
-      <input id="convSearchInput" placeholder="Search conversations..." style="width:100%;background:var(--card-bg);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px;outline:none;" />
+      <input id="convSearchInput" placeholder="Search conversations..." style="width:100%;background:var(--card-bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;outline:none;" />
     </div>
-    <div style="font-size:11px;color:var(--muted);padding:10px 12px 2px;font-weight:600;">Conversations</div>
+    <div style="font-size:12px;color:var(--muted);padding:12px 14px 4px;font-weight:600;">Conversations</div>
     <div class="drawer-list" id="convList"></div>
     <div class="drawer-footer">
-      <button class="ghost-btn" id="btnDrawerSettings" style="width:100%;justify-content:flex-start;">⚙ Settings</button>
+      <button class="ghost-btn" id="btnDrawerSettings" style="width:100%;justify-content:flex-start;font-size:13px;padding:8px 10px;">⚙ Settings</button>
     </div>
   </div>
 
