@@ -2122,10 +2122,18 @@ export function getWebviewHtml(
             });
           } else if (msg.name === 'generate_image' && msg.result && msg.result.success && msg.result.imageDataUrl) {
             const gp = String(msg.result.path || '');
+            const gName = gp.split(/[\\\\/]/).pop() || 'image.png';
+            spSubagents.unshift({
+              id: 'sub-img-' + Date.now(),
+              role: 'Image Generator (Nano Banana)',
+              messages: [{ role: 'assistant', text: 'Generated image saved to: ' + gp }]
+            });
+            spArtifacts.unshift({ filename: gName, path: gp });
+            if (rightSidePanel.classList.contains('visible')) renderRightPanel();
             appendLiveStep({
               type: 'detail',
               filePath: gp,
-              title: 'Generated ' + (gp.split(/[\\\\/]/).pop() || 'image'),
+              title: 'Generated ' + gName,
               detail: 'Saved to: ' + gp
             });
             const img = document.createElement('img');
