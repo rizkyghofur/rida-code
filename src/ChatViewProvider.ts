@@ -747,7 +747,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         text: result.reply,
       });
       if (getNotificationSettings(this.context).notifyOnComplete) {
-        vscode.window.showInformationMessage("RiDa Code finished responding.");
+        this.view?.webview.postMessage({
+          type: "systemNotify",
+          title: "RiDa Code",
+          body: "Finished responding.",
+        });
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === "AbortError") {
@@ -762,7 +766,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           error: message,
         });
         if (getNotificationSettings(this.context).notifyOnError) {
-          vscode.window.showErrorMessage(`RiDa Code error: ${message}`);
+          this.view?.webview.postMessage({
+            type: "systemNotify",
+            title: "RiDa Code Error",
+            body: message,
+          });
         }
       }
     } finally {
