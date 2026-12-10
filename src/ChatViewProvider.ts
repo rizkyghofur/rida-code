@@ -1,0 +1,719 @@
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import * as vscode from "vscode";
+import { GeminiContent, runGeminiAgentTurn } from "./geminiClient";
+import { SettingsPanel } from "./SettingsPanel";
+import {
+  ConversationMessage,
+  ConversationRecord,
+  buildCustomizationsPrompt,
+  getConversations,
+  getGeneralSettings,
+  getNotificationSettings,
+  saveConversations,
+} from "./settingsStore";
+import { getWebviewHtml } from "./webviewHtml";
+
+interface AttachmentItem {
+  type: "file" | "folder" | "url";
+  label: string;
+  pathOrUrl: string;
+  content?: string;
+  mimeType?: string;
+  base64Data?: string;
+}
+
+const MIME_MAP: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mp3": "audio/mp3",
+  ".wav": "audio/wav",
+};
+
+export class ChatViewProvider implements vscode.WebviewViewProvider {
+  public static readonly viewType = "ridaCode.chatView";
+  private view?: vscode.WebviewView;
+  private history: GeminiContent[] = [];
+  private uiMessages: ConversationMessage[] = [];
+  private currentConvId: string = `conv-${Date.now()}`;
+  private currentConvTitle: string | null = null;
+  private thinkingEffort: string = "Medium";
+  private abortController?: AbortController;
+
+  constructor(private readonly context: vscode.ExtensionContext) {}
+
+  public resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.view = webviewView;
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [this.context.extensionUri],
+    };
+
+    const geminiIconUri = webviewView.webview
+      .asWebviewUri(
+        vscode.Uri.joinPath(this.context.extensionUri, "media", "gemini.svg"),
+      )
+      .toString();
+    webviewView.webview.html = getWebviewHtml(
+      webviewView.webview,
+      geminiIconUri,
+    );
+
+    webviewView.webview.onDidReceiveMessage(async (msg) => {
+      switch (msg.type) {
+        case "ready": {
+          const hasKey = Boolean(
+            await this.context.secrets.get("ridaCode.geminiApiKey"),
+          );
+          const model = vscode.workspace
+            .getConfiguration("ridaCode")
+            .get<string>("model", "gemini-2.5-flash");
+          const conversations = getConversations(this.context).map((c) => ({
+            id: c.id,
+            title: c.title,
+            updatedAt: c.updatedAt,
+          }));
+          this.view?.webview.postMessage({
+            type: "init",
+            hasKey,
+            model,
+            pcName: os.hostname(),
+            conversations,
+            currentConvId: this.currentConvId,
+          });
+          if (hasKey) {
+            await this.fetchAndSendModels();
+          }
+          break;
+        }
+        case "fetchModels": {
+          await this.fetchAndSendModels();
+          break;
+        }
+        case "newConversation": {
+          this.clearHistory();
+          break;
+        }
+        case "loadConversation": {
+          const conv = getConversations(this.context).find(
+            (c) => c.id === msg.id,
+          );
+          if (conv) {
+            this.currentConvId = conv.id;
+            this.currentConvTitle = conv.title;
+            this.history = (conv.geminiHistory || []) as GeminiContent[];
+            this.uiMessages = conv.uiMessages || [];
+            if (this.view) this.view.title = conv.title;
+            this.view?.webview.postMessage({
+              type: "conversationLoaded",
+              id: conv.id,
+              title: conv.title,
+              messages: this.uiMessages,
+            });
+          }
+          break;
+        }
+        case "deleteConversation": {
+          const remaining = getConversations(this.context).filter(
+            (c) => c.id !== msg.id,
+          );
+          await saveConversations(this.context, remaining);
+          this.sendConversationsList();
+          break;
+        }
+        case "renameConversation": {
+          const newTitle = await vscode.window.showInputBox({
+            prompt: "Rename conversation",
+            value: this.currentConvTitle || "New Conversation",
+          });
+          if (newTitle && newTitle.trim()) {
+            this.currentConvTitle = newTitle.trim();
+            if (this.view) this.view.title = this.currentConvTitle;
+            const convs = getConversations(this.context);
+            const target = convs.find((c) => c.id === this.currentConvId);
+            if (target) {
+              target.title = this.currentConvTitle;
+              await saveConversations(this.context, convs);
+              this.sendConversationsList();
+            }
+            this.view?.webview.postMessage({
+              type: "titleUpdated",
+              title: this.currentConvTitle,
+            });
+          }
+          break;
+        }
+        case "pinConversation": {
+          const convs = getConversations(this.context);
+          const target = convs.find((c) => c.id === this.currentConvId);
+          if (target) {
+            target.pinned = !target.pinned;
+            await saveConversations(this.context, convs);
+            this.sendConversationsList();
+          }
+          break;
+        }
+        case "archiveConversation": {
+          const convs = getConversations(this.context);
+          const target = convs.find((c) => c.id === this.currentConvId);
+          if (target) {
+            target.archived = true;
+            await saveConversations(this.context, convs);
+            this.sendConversationsList();
+          }
+          this.clearHistory();
+          break;
+        }
+        case "forkConversation": {
+          const convs = getConversations(this.context);
+          const forkId = `conv-${Date.now()}`;
+          const forkTitle = `${this.currentConvTitle || "Conversation"} (Fork)`;
+          this.currentConvId = forkId;
+          this.currentConvTitle = forkTitle;
+          if (this.view) this.view.title = forkTitle;
+          if (this.uiMessages.length > 0) {
+            await saveConversations(this.context, [
+              {
+                id: forkId,
+                title: forkTitle,
+                updatedAt: Date.now(),
+                uiMessages: [...this.uiMessages],
+                geminiHistory: [...this.history],
+              },
+              ...convs,
+            ]);
+            this.sendConversationsList();
+          }
+          this.view?.webview.postMessage({
+            type: "titleUpdated",
+            title: forkTitle,
+          });
+          break;
+        }
+        case "saveApiKey": {
+          const key = String(msg.apiKey || "").trim();
+          await this.context.secrets.store("ridaCode.geminiApiKey", key);
+          this.notifyApiKeyStatus(Boolean(key));
+          break;
+        }
+        case "pickFiles": {
+          const uris = await vscode.window.showOpenDialog({
+            canSelectMany: true,
+            canSelectFiles: true,
+            canSelectFolders: false,
+            openLabel: "Attach Files",
+          });
+          if (uris?.length) {
+            const items: AttachmentItem[] = [];
+            for (const uri of uris) {
+              const ext = path.extname(uri.fsPath).toLowerCase();
+              const mimeType = MIME_MAP[ext];
+              if (mimeType) {
+                const buf = await fs.promises.readFile(uri.fsPath);
+                items.push({
+                  type: "file",
+                  label: path.basename(uri.fsPath),
+                  pathOrUrl: uri.fsPath,
+                  mimeType,
+                  base64Data: buf.toString("base64"),
+                });
+              } else {
+                const content = await this.safeReadFile(uri.fsPath);
+                items.push({
+                  type: "file",
+                  label: path.basename(uri.fsPath),
+                  pathOrUrl: uri.fsPath,
+                  content,
+                });
+              }
+            }
+            this.view?.webview.postMessage({ type: "attachmentsAdded", items });
+          }
+          break;
+        }
+        case "pickFolder": {
+          const uris = await vscode.window.showOpenDialog({
+            canSelectMany: false,
+            canSelectFiles: false,
+            canSelectFolders: true,
+            openLabel: "Attach Folder",
+          });
+          if (uris?.[0]) {
+            const folderPath = uris[0].fsPath;
+            const summary = await this.summarizeFolder(folderPath);
+            this.view?.webview.postMessage({
+              type: "attachmentsAdded",
+              items: [
+                {
+                  type: "folder",
+                  label: path.basename(folderPath) + "/",
+                  pathOrUrl: folderPath,
+                  content: summary,
+                },
+              ],
+            });
+          }
+          break;
+        }
+        case "openBrowser": {
+          const url = String(msg.url || "").trim();
+          if (url) {
+            await vscode.commands.executeCommand("simpleBrowser.show", url);
+          }
+          break;
+        }
+        case "getMentions": {
+          const query = String(msg.query || "").toLowerCase();
+          const files = await vscode.workspace.findFiles(
+            "**/*",
+            "**/{node_modules,.git,out,dist}/**",
+            60,
+          );
+          const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || "";
+          const fileItems = files
+            .map((u) => {
+              const rel = root
+                ? path.relative(root, u.fsPath).replace(/\\/g, "/")
+                : u.fsPath;
+              return { label: rel, kind: "file", value: rel };
+            })
+            .filter((item) => item.label.toLowerCase().includes(query))
+            .slice(0, 12);
+
+          const builtins = [
+            { label: "browser", kind: "tool", value: "browser" },
+            { label: "terminal", kind: "tool", value: "terminal" },
+          ].filter((b) => b.label.includes(query));
+
+          this.view?.webview.postMessage({
+            type: "mentionsList",
+            items: [...builtins, ...fileItems],
+          });
+          break;
+        }
+        case "sendMessage": {
+          await this.handleUserMessage(
+            String(msg.text || ""),
+            (msg.attachments || []) as AttachmentItem[],
+          );
+          break;
+        }
+        case "stopGeneration": {
+          this.abortController?.abort();
+          break;
+        }
+        case "clearChat": {
+          this.clearHistory();
+          break;
+        }
+        case "openSettings": {
+          SettingsPanel.show(this.context);
+          break;
+        }
+        case "openDiff": {
+          const filePath = String(msg.path || "");
+          const beforeText = String(msg.beforeContent ?? "");
+          const afterText = String(msg.afterContent ?? "");
+          const tmpDir = os.tmpdir();
+          const base = path.basename(filePath) || "file";
+          const beforePath = path.join(
+            tmpDir,
+            `ridacode-before-${Date.now()}-${base}`,
+          );
+          const afterPath = path.join(
+            tmpDir,
+            `ridacode-after-${Date.now()}-${base}`,
+          );
+          await fs.promises.writeFile(beforePath, beforeText, "utf8");
+          await fs.promises.writeFile(afterPath, afterText, "utf8");
+          await vscode.commands.executeCommand(
+            "vscode.diff",
+            vscode.Uri.file(beforePath),
+            vscode.Uri.file(afterPath),
+            `${base} (RiDa Code Diff)`,
+          );
+          break;
+        }
+        case "setModel": {
+          const model = String(msg.model || "").trim();
+          if (model) {
+            await vscode.workspace
+              .getConfiguration("ridaCode")
+              .update("model", model, vscode.ConfigurationTarget.Global);
+          }
+          break;
+        }
+        case "setThinkingEffort": {
+          this.thinkingEffort = String(msg.effort || "Medium");
+          break;
+        }
+      }
+    });
+  }
+
+  public notifyApiKeyStatus(hasKey: boolean): void {
+    this.view?.webview.postMessage({
+      type: "apiKeyStatus",
+      hasKey,
+      pcName: os.hostname(),
+    });
+    if (hasKey) {
+      void this.fetchAndSendModels();
+    }
+  }
+
+  private async fetchAndSendModels(): Promise<void> {
+    const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
+    if (!apiKey) {
+      this.view?.webview.postMessage({
+        type: "modelsUnavailable",
+        reason: "Set API Key in Settings",
+      });
+      return;
+    }
+    try {
+      const allModels: Array<{
+        id: string;
+        label: string;
+        description?: string;
+      }> = [];
+      let pageToken = "";
+      for (let page = 0; page < 5; page++) {
+        const tokenParam = pageToken
+          ? `&pageToken=${encodeURIComponent(pageToken)}`
+          : "";
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100${tokenParam}&key=${encodeURIComponent(apiKey)}`,
+        );
+        if (!res.ok) {
+          this.view?.webview.postMessage({
+            type: "modelsUnavailable",
+            reason: `API error ${res.status}`,
+          });
+          return;
+        }
+        const data = (await res.json()) as {
+          models?: Array<{
+            name: string;
+            displayName?: string;
+            description?: string;
+            supportedGenerationMethods?: string[];
+          }>;
+          nextPageToken?: string;
+        };
+        for (const m of data.models || []) {
+          if (m.supportedGenerationMethods?.includes("generateContent")) {
+            const id = m.name.replace(/^models\//, "");
+            allModels.push({
+              id,
+              label: m.displayName || id,
+              description: m.description || "",
+            });
+          }
+        }
+        if (!data.nextPageToken) break;
+        pageToken = data.nextPageToken;
+      }
+      if (allModels.length > 0) {
+        this.view?.webview.postMessage({
+          type: "modelsList",
+          models: allModels.reverse(),
+        });
+      } else {
+        this.view?.webview.postMessage({
+          type: "modelsUnavailable",
+          reason: "No models returned",
+        });
+      }
+    } catch {
+      this.view?.webview.postMessage({
+        type: "modelsUnavailable",
+        reason: "Failed to fetch models",
+      });
+    }
+  }
+
+  public clearHistory(): void {
+    this.history = [];
+    this.uiMessages = [];
+    this.currentConvId = `conv-${Date.now()}`;
+    this.currentConvTitle = null;
+    if (this.view) this.view.title = "New Conversation";
+    this.view?.webview.postMessage({
+      type: "chatCleared",
+      currentConvId: this.currentConvId,
+    });
+  }
+
+  private sanitizeHistoryForStorage(history: GeminiContent[]): GeminiContent[] {
+    return history.map((turn) => ({
+      role: turn.role,
+      parts: turn.parts.map((p) =>
+        p.inlineData
+          ? { text: `[Media attachment: ${p.inlineData.mimeType}]` }
+          : p,
+      ),
+    }));
+  }
+
+  private sendConversationsList(): void {
+    const conversations = getConversations(this.context).map((c) => ({
+      id: c.id,
+      title: c.title,
+      updatedAt: c.updatedAt,
+    }));
+    this.view?.webview.postMessage({
+      type: "conversationsList",
+      conversations,
+      currentConvId: this.currentConvId,
+    });
+  }
+
+  private async generateChatTitle(
+    apiKey: string,
+    model: string,
+    firstPrompt: string,
+  ): Promise<string> {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `Summarize this coding request in 3-5 words as a short title (no quotes, no punctuation): ${firstPrompt.slice(0, 300)}`,
+                },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 20 },
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+        };
+        const raw = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (raw) return raw.slice(0, 50);
+      }
+    } catch {
+      // Fallback to truncated prompt
+    }
+    return firstPrompt.slice(0, 40) + (firstPrompt.length > 40 ? "..." : "");
+  }
+
+  private async persistCurrentConversation(
+    apiKey?: string,
+    model?: string,
+  ): Promise<void> {
+    if (this.uiMessages.length === 0) return;
+    const convs = getConversations(this.context);
+    if (!this.currentConvTitle) {
+      const firstUser =
+        this.uiMessages.find((m) => m.role === "user")?.text ||
+        "New Conversation";
+      this.currentConvTitle =
+        apiKey && model
+          ? await this.generateChatTitle(apiKey, model, firstUser)
+          : firstUser.slice(0, 40) + (firstUser.length > 40 ? "..." : "");
+      if (this.view) this.view.title = this.currentConvTitle;
+      this.view?.webview.postMessage({
+        type: "titleUpdated",
+        title: this.currentConvTitle,
+      });
+    }
+    const record: ConversationRecord = {
+      id: this.currentConvId,
+      title: this.currentConvTitle,
+      updatedAt: Date.now(),
+      uiMessages: this.uiMessages,
+      geminiHistory: this.sanitizeHistoryForStorage(this.history),
+    };
+    const filtered = convs.filter((c) => c.id !== this.currentConvId);
+    await saveConversations(this.context, [record, ...filtered]);
+    this.sendConversationsList();
+  }
+
+  private async handleUserMessage(
+    text: string,
+    attachments: AttachmentItem[],
+  ): Promise<void> {
+    const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
+    if (!apiKey) {
+      this.view?.webview.postMessage({
+        type: "assistantError",
+        error: "Gemini API Key is not set. Please enter your API key above.",
+      });
+      return;
+    }
+
+    const model = vscode.workspace
+      .getConfiguration("ridaCode")
+      .get<string>("model", "gemini-2.5-flash");
+    let fullPrompt = text;
+    const userParts: Array<{
+      text?: string;
+      inlineData?: { mimeType: string; data: string };
+      fileData?: { mimeType: string; fileUri: string };
+    }> = [];
+
+    if (attachments.length > 0) {
+      const ctxBlocks: string[] = [];
+      for (const att of attachments) {
+        if (att.mimeType && att.base64Data) {
+          const byteLen = Buffer.byteLength(att.base64Data, "base64");
+          if (byteLen > 15 * 1024 * 1024) {
+            const fileUri = await this.uploadLargeFile(
+              apiKey,
+              att.pathOrUrl,
+              att.mimeType,
+            );
+            if (fileUri) {
+              userParts.push({ fileData: { mimeType: att.mimeType, fileUri } });
+            } else {
+              ctxBlocks.push(`[Failed to upload large file: ${att.label}]`);
+            }
+          } else {
+            userParts.push({
+              inlineData: { mimeType: att.mimeType, data: att.base64Data },
+            });
+          }
+        } else if (att.type === "url") {
+          ctxBlocks.push(`[Attached URL: ${att.pathOrUrl}]`);
+        } else {
+          ctxBlocks.push(
+            `[Attached ${att.type}: ${att.pathOrUrl}]\n${att.content || ""}`,
+          );
+        }
+      }
+      if (ctxBlocks.length > 0) {
+        fullPrompt = `${text}\n\n--- Context ---\n${ctxBlocks.join("\n\n")}`;
+      }
+    }
+
+    userParts.unshift({ text: fullPrompt });
+    this.history.push({ role: "user", parts: userParts });
+    this.uiMessages.push({ role: "user", text: text || "[Attachments]" });
+    this.abortController = new AbortController();
+
+    try {
+      const result = await runGeminiAgentTurn(
+        apiKey,
+        model,
+        this.history,
+        {
+          onToolCall: (name, args) => {
+            this.view?.webview.postMessage({ type: "toolCall", name, args });
+          },
+          onToolResult: (name, res) => {
+            this.view?.webview.postMessage({
+              type: "toolResult",
+              name,
+              result: res,
+            });
+          },
+        },
+        this.abortController.signal,
+        buildCustomizationsPrompt(this.context),
+        this.thinkingEffort,
+        getGeneralSettings(this.context).permissionPreset,
+      );
+
+      this.history = result.updatedHistory;
+      this.uiMessages.push({ role: "assistant", text: result.reply });
+      await this.persistCurrentConversation(apiKey, model);
+      this.view?.webview.postMessage({
+        type: "assistantReply",
+        text: result.reply,
+      });
+      if (getNotificationSettings(this.context).notifyOnComplete) {
+        vscode.window.showInformationMessage("RiDa Code finished responding.");
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === "AbortError") {
+        this.view?.webview.postMessage({
+          type: "assistantReply",
+          text: "(Stopped by user)",
+        });
+      } else {
+        const message = err instanceof Error ? err.message : String(err);
+        this.view?.webview.postMessage({
+          type: "assistantError",
+          error: message,
+        });
+        if (getNotificationSettings(this.context).notifyOnError) {
+          vscode.window.showErrorMessage(`RiDa Code error: ${message}`);
+        }
+      }
+    } finally {
+      this.abortController = undefined;
+      this.view?.webview.postMessage({ type: "turnComplete" });
+    }
+  }
+
+  private async uploadLargeFile(
+    apiKey: string,
+    filePath: string,
+    mimeType: string,
+  ): Promise<string | null> {
+    try {
+      const buf = await fs.promises.readFile(filePath);
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: {
+            "X-Goog-Upload-Protocol": "raw",
+            "Content-Type": mimeType,
+          },
+          body: buf,
+        },
+      );
+      if (!res.ok) return null;
+      const data = (await res.json()) as { file?: { uri?: string } };
+      return data.file?.uri || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async safeReadFile(filePath: string): Promise<string> {
+    try {
+      const data = await fs.promises.readFile(filePath, "utf8");
+      return data.length > 20000
+        ? data.slice(0, 20000) + "\n...[truncated]"
+        : data;
+    } catch {
+      return "[Unable to read file]";
+    }
+  }
+
+  private async summarizeFolder(folderPath: string): Promise<string> {
+    try {
+      const entries = await fs.promises.readdir(folderPath, {
+        withFileTypes: true,
+      });
+      return entries
+        .filter((e) => !e.name.startsWith(".git") && e.name !== "node_modules")
+        .slice(0, 80)
+        .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+        .join("\n");
+    } catch {
+      return "[Unable to read folder]";
+    }
+  }
+}

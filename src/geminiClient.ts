@@ -1,0 +1,110 @@
+import { GEMINI_TOOLS, executeTool } from './agentTools';
+
+export interface GeminiPart {
+  text?: string;
+  inlineData?: { mimeType: string; data: string };
+  fileData?: { mimeType: string; fileUri: string };
+  functionCall?: { name: string; args: Record<string, unknown> };
+  functionResponse?: { name: string; response: Record<string, unknown> };
+}
+
+export interface GeminiContent {
+  role: 'user' | 'model';
+  parts: GeminiPart[];
+}
+
+export interface AgentCallbacks {
+  onToolCall: (name: string, args: Record<string, unknown>) => void;
+  onToolResult: (name: string, result: Record<string, unknown>) => void;
+}
+
+const SYSTEM_INSTRUCTION = `You are RiDa Code, an expert AI coding agent inside VS Code.
+You have tools to read_file, write_file, edit_file, list_dir, run_command, and browser_fetch.
+Always inspect relevant files before editing. Keep responses concise, accurate, and actionable.`;
+
+export async function runGeminiAgentTurn(
+  apiKey: string,
+  model: string,
+  history: GeminiContent[],
+  callbacks: AgentCallbacks,
+  signal?: AbortSignal,
+  customInstructions?: string,
+  thinkingEffort?: string,
+  permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo'
+): Promise<{ reply: string; updatedHistory: GeminiContent[] }> {
+  const workingHistory: GeminiContent[] = [...history];
+  const maxSteps = 10;
+
+  for (let step = 0; step < maxSteps; step++) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: customInstructions ? `${SYSTEM_INSTRUCTION}\n\n${customInstructions}` : SYSTEM_INSTRUCTION }]
+        },
+        contents: workingHistory,
+        tools: GEMINI_TOOLS,
+        generationConfig: {
+          temperature: 0.2,
+          ...(thinkingEffort && /gemini-(3\.5|[4-9])/i.test(model)
+            ? {
+                thinkingConfig: {
+                  thinkingBudget:
+                    thinkingEffort === 'Low'
+                      ? 1024
+                      : thinkingEffort === 'High'
+                        ? 16384
+                        : thinkingEffort === 'Extra High'
+                          ? 24576
+                          : 8192
+                }
+              }
+            : {})
+        }
+      })
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Gemini API ${response.status}: ${errText}`);
+    }
+
+    const data = (await response.json()) as {
+      candidates?: Array<{ content?: { parts?: GeminiPart[] } }>;
+    };
+
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    workingHistory.push({ role: 'model', parts });
+
+    const functionCalls = parts.filter((p) => p.functionCall);
+    if (functionCalls.length === 0) {
+      const reply = parts.map((p) => p.text || '').join('\n').trim() || '(No response)';
+      return { reply, updatedHistory: workingHistory };
+    }
+
+    const responseParts: GeminiPart[] = [];
+    for (const part of functionCalls) {
+      const fc = part.functionCall!;
+      callbacks.onToolCall(fc.name, fc.args || {});
+      const result = await executeTool(fc.name, fc.args || {}, permissionPreset);
+      callbacks.onToolResult(fc.name, result);
+      responseParts.push({
+        functionResponse: {
+          name: fc.name,
+          response: result
+        }
+      });
+    }
+
+    workingHistory.push({ role: 'user', parts: responseParts });
+  }
+
+  return {
+    reply: 'Reached maximum tool-calling steps for this turn.',
+    updatedHistory: workingHistory
+  };
+}

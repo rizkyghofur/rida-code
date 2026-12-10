@@ -1,0 +1,77 @@
+{
+  "name": "rida-code",
+  "displayName": "RiDa Code - Gemini Agent",
+  "description": "VS Code coding agent powered by the official Gemini API (API Key only, no Google login).",
+  "version": "0.1.0",
+  "publisher": "rida-code",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "rida-code-sidebar",
+          "title": "RiDa Code",
+          "icon": "$(sparkle)"
+        }
+      ]
+    },
+    "views": {
+      "rida-code-sidebar": [
+        {
+          "type": "webview",
+          "id": "ridaCode.chatView",
+          "name": "Your Gemini AI Coding Agent"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "ridaCode.focus",
+        "title": "RiDa Code: Open Agent"
+      },
+      {
+        "command": "ridaCode.setApiKey",
+        "title": "RiDa Code: Set Gemini API Key"
+      },
+      {
+        "command": "ridaCode.clearChat",
+        "title": "RiDa Code: Clear Chat"
+      },
+      {
+        "command": "ridaCode.openSettings",
+        "title": "RiDa Code: Open Settings"
+      }
+    ],
+    "configuration": {
+      "title": "RiDa Code",
+      "properties": {
+        "ridaCode.model": {
+          "type": "string",
+          "default": "gemini-2.5-flash",
+          "description": "Official Gemini model ID (e.g., gemini-2.5-flash, gemini-2.5-pro)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.4.0"
+  }
+}

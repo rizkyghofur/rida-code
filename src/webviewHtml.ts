@@ -1,0 +1,1104 @@
+import * as vscode from 'vscode';
+
+export function getWebviewHtml(_webview: vscode.Webview, geminiIconUri: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RiDa Code</title>
+  <style>
+    :root {
+      --bg: var(--vscode-sideBar-background, #181818);
+      --fg: var(--vscode-foreground, #cccccc);
+      --muted: rgba(204, 204, 204, 0.55);
+      --card-bg: #222223;
+      --popover-bg: #252526;
+      --border: rgba(255, 255, 255, 0.1);
+      --hover: rgba(255, 255, 255, 0.07);
+      --accent: #4fc3f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, sans-serif);
+      font-size: 13px;
+      color: var(--fg);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      font-weight: 500;
+      font-size: 13px;
+    }
+    .header-actions { display: flex; align-items: center; gap: 4px; }
+    .header-actions button {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      border-radius: 6px;
+      width: 26px;
+      height: 26px;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .header-actions button:hover { background: var(--hover); color: var(--fg); }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+    #headerTitle {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--fg);
+      font-weight: 500;
+    }
+    .welcome-screen {
+      margin: auto;
+      text-align: center;
+      padding: 24px 16px;
+      max-width: 280px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .welcome-screen h2 { margin: 0; font-size: 20px; font-weight: 600; }
+    .welcome-screen p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .welcome-btn {
+      margin-top: 4px;
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 14px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .welcome-btn:hover { background: rgba(255, 255, 255, 0.16); }
+    #messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      padding: 9px 12px;
+      border-radius: 10px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg.user {
+      background: rgba(14, 99, 156, 0.22);
+      border: 1px solid rgba(14, 99, 156, 0.35);
+      align-self: flex-end;
+      max-width: 92%;
+    }
+    .msg.assistant {
+      background: transparent;
+      border: none;
+      padding: 4px 2px;
+      align-self: flex-start;
+      max-width: 100%;
+    }
+    .thinking-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 2px;
+      animation: pulseText 1.4s ease-in-out infinite;
+    }
+    @keyframes pulseText {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 1; }
+    }
+    .worked-block {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 2px 2px 4px;
+    }
+    .worked-toggle {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 2px 0;
+      font-size: 12px;
+      font-family: inherit;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .worked-toggle:hover { color: var(--fg); }
+    .worked-steps {
+      display: none;
+      margin: 4px 0 4px 10px;
+      padding-left: 10px;
+      border-left: 1px solid var(--border);
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11px;
+    }
+    .worked-steps.open { display: flex; }
+    .msg.error {
+      background: rgba(244, 67, 54, 0.14);
+      border: 1px solid rgba(244, 67, 54, 0.35);
+      color: #ff8a80;
+    }
+    .tool-card {
+      font-size: 11px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(79, 195, 247, 0.08);
+      border-left: 3px solid var(--accent);
+      color: #b3e5fc;
+    }
+    #queuePanel {
+      margin: 0 10px 6px;
+      padding: 6px 10px;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+    }
+    #queuePanel.visible { display: flex; }
+    .queue-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      padding: 3px 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border-radius: 6px;
+    }
+    .composer-wrap {
+      padding: 8px 10px 10px;
+      position: relative;
+    }
+    .composer-box {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 12px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .composer-box:focus-within {
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+    #attachments {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .att-badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(79, 195, 247, 0.14);
+      color: #b3e5fc;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .att-badge span { cursor: pointer; opacity: 0.8; }
+    textarea {
+      width: 100%;
+      min-height: 28px;
+      max-height: 140px;
+      resize: none;
+      background: transparent;
+      color: var(--fg);
+      border: none;
+      outline: none;
+      font-family: inherit;
+      font-size: 13px;
+      line-height: 1.4;
+      padding: 0;
+    }
+    textarea::placeholder { color: var(--muted); }
+    .composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 2px;
+    }
+    .footer-left, .footer-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ghost-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 4px 6px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    .ghost-btn:hover {
+      background: var(--hover);
+      color: var(--fg);
+    }
+    .ghost-btn.recording {
+      color: #ff6b6b;
+      background: rgba(255, 107, 107, 0.12);
+    }
+    .model-pill {
+      color: var(--fg);
+      font-size: 12px;
+      padding: 4px 8px;
+    }
+    .send-circle {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      border: none;
+      background: rgba(255, 255, 255, 0.1);
+      color: var(--fg);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .send-circle:hover {
+      background: rgba(255, 255, 255, 0.2);
+    }
+    .send-circle.busy {
+      background: rgba(244, 67, 54, 0.22);
+      color: #ff8a80;
+    }
+    .popover {
+      position: absolute;
+      bottom: calc(100% - 2px);
+      background: var(--popover-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 6px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      display: none;
+      z-index: 30;
+    }
+    .popover.visible { display: block; }
+    #contextPopover { left: 10px; width: 190px; }
+    #modelPopover { left: 40px; width: 255px; max-height: 240px; overflow-y: auto; }
+    #thinkingPopover { position: fixed; width: 155px; z-index: 45; bottom: auto; }
+    .info-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1px solid var(--muted);
+      color: var(--muted);
+      font-size: 9px;
+      cursor: help;
+      flex-shrink: 0;
+    }
+    #mentionsPopup { left: 10px; right: 10px; max-height: 170px; overflow-y: auto; }
+    .popover-title {
+      font-size: 11px;
+      color: var(--muted);
+      padding: 4px 8px 6px;
+      font-weight: 600;
+    }
+    .popover-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--fg);
+    }
+    .popover-item:hover { background: var(--hover); }
+    .popover-item-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .badge-new {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+    }
+    .sparkle { color: #4fc3f7; font-size: 13px; }
+    #historyDrawer {
+      position: fixed;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      width: 245px;
+      background: #181818;
+      border-right: 1px solid var(--border);
+      z-index: 50;
+      display: none;
+      flex-direction: column;
+      box-shadow: 4px 0 20px rgba(0, 0, 0, 0.5);
+    }
+    #historyDrawer.visible { display: flex; }
+    .drawer-top { padding: 10px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--border); }
+    .drawer-close { align-self: flex-start; background: transparent; border: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 2px 4px; }
+    .new-conv-btn {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--fg);
+      border-radius: 8px;
+      padding: 7px 10px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .new-conv-btn:hover { background: var(--hover); }
+    .drawer-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+    .conv-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--fg);
+    }
+    .conv-item:hover { background: var(--hover); }
+    .conv-item.active { background: rgba(255, 255, 255, 0.09); font-weight: 500; }
+    .conv-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .conv-time { font-size: 10px; color: var(--muted); margin-left: 6px; }
+    .drawer-footer { padding: 10px; border-top: 1px solid var(--border); }
+    #moreMenu {
+      position: fixed;
+      top: 34px;
+      right: 10px;
+      width: 180px;
+      background: var(--popover-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 5px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      display: none;
+      z-index: 60;
+    }
+    #moreMenu.visible { display: block; }
+    .menu-sep { height: 1px; background: var(--border); margin: 4px 0; }
+  </style>
+</head>
+<body>
+  <div id="historyDrawer">
+    <div class="drawer-top">
+      <button class="drawer-close" id="btnCloseDrawer" title="Close">✕</button>
+      <button class="new-conv-btn" id="btnNewConv">+ New Conversation</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);padding:10px 12px 2px;font-weight:600;">Conversations</div>
+    <div class="drawer-list" id="convList"></div>
+    <div class="drawer-footer">
+      <button class="ghost-btn" id="btnDrawerSettings" style="width:100%;justify-content:flex-start;">⚙ Settings</button>
+    </div>
+  </div>
+
+  <header>
+    <div class="header-left">
+      <button class="ghost-btn" id="btnOpenDrawer" title="Conversations" style="padding:4px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+      </button>
+      <span id="headerTitle">New Conversation</span>
+    </div>
+    <div class="header-actions">
+      <button id="btnSettings" title="More Actions">⋮</button>
+      <button id="btnClear" title="New Conversation">+</button>
+    </div>
+  </header>
+
+  <div id="moreMenu">
+    <div class="popover-item" data-more="rename"><span class="popover-item-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg> Rename</span></div>
+    <div class="popover-item" data-more="pin"><span class="popover-item-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg> Pin</span></div>
+    <div class="popover-item" data-more="archive"><span class="popover-item-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg> Archive</span></div>
+    <div class="menu-sep"></div>
+    <div class="popover-item" data-more="copy"><span class="popover-item-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg> Copy</span></div>
+    <div class="popover-item" data-more="fork"><span class="popover-item-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v1a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9"/><path d="M12 12v3"/></svg> Fork</span></div>
+    <div class="menu-sep"></div>
+    <div class="popover-item" data-more="settings"><span class="popover-item-left"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg> Settings</span></div>
+  </div>
+
+  <div id="messages">
+    <div id="welcomeScreen" class="welcome-screen">
+      <img src="${geminiIconUri}" width="48" height="48" alt="Gemini" style="filter:grayscale(100%) opacity(0.75);" />
+      <h2>RiDa Code</h2>
+      <p id="welcomeDesc">Enter your official Gemini API Key in Settings to start coding with RiDa Code.</p>
+      <button id="btnWelcomeSettings" class="welcome-btn">Open Settings</button>
+    </div>
+  </div>
+
+  <div id="queuePanel">
+    <div style="font-size:11px;color:var(--muted);">Queued Messages:</div>
+    <div id="queueList"></div>
+  </div>
+
+  <div class="composer-wrap">
+    <!-- Add Context Popover (+) -->
+    <div id="contextPopover" class="popover">
+      <div class="popover-title">Add Context</div>
+      <div class="popover-item" data-ctx="files">
+        <span class="popover-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg> Files</span>
+      </div>
+      <div class="popover-item" data-ctx="folder">
+        <span class="popover-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> Folder</span>
+      </div>
+      <div class="popover-item" data-ctx="mentions">
+        <span class="popover-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg> Mentions</span>
+      </div>
+      <div class="popover-item" data-ctx="actions">
+        <span class="popover-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="9" y1="15" x2="15" y2="9"/></svg> Actions</span>
+      </div>
+      <div class="popover-item" data-ctx="browser">
+        <span class="popover-item-left"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg> Browser</span>
+      </div>
+    </div>
+
+    <!-- Model Selector Popover -->
+    <div id="modelPopover" class="popover">
+      <div class="popover-title">Model</div>
+      <div id="modelList"></div>
+    </div>
+
+    <!-- Thinking Effort Submenu -->
+    <div id="thinkingPopover" class="popover">
+      <div class="popover-title" style="display:flex;justify-content:space-between;align-items:center;">
+        <span>Thinking effort</span>
+        <span class="info-icon" title="Controls how much time and quota the model spends reasoning before responding. Higher effort improves accuracy on hard problems.">i</span>
+      </div>
+      <div class="popover-item" data-effort="Low"><span>Low</span><span class="effort-check"></span></div>
+      <div class="popover-item" data-effort="Medium"><span>Medium</span><span class="effort-check">✓</span></div>
+      <div class="popover-item" data-effort="High"><span>High</span><span class="effort-check"></span></div>
+      <div class="popover-item" data-effort="Extra High"><span>Extra High</span><span class="effort-check"></span></div>
+    </div>
+
+    <!-- Mentions Autocomplete Popover -->
+    <div id="mentionsPopup" class="popover"></div>
+
+    <div class="composer-box">
+      <div id="attachments"></div>
+      <textarea id="promptInput" rows="1" placeholder="Ask anything, @ to mention, / for actions"></textarea>
+      <div class="composer-footer">
+        <div class="footer-left">
+          <button class="ghost-btn" id="btnPlus" title="Add Context">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button class="ghost-btn model-pill" id="btnModel" title="Select Gemini Model">
+            <img src="${geminiIconUri}" width="14" height="14" alt="Gemini" />
+            <span id="activeModelLabel">Model unavailable</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+        </div>
+        <div class="footer-right">
+          <button class="ghost-btn" id="btnMic" title="Voice Input (Microphone)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          </button>
+          <button class="send-circle" id="btnSend" title="Send (or Queue while busy)">
+            <svg id="sendIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const vscode = acquireVsCodeApi();
+    const messagesEl = document.getElementById('messages');
+    const promptInput = document.getElementById('promptInput');
+    const welcomeScreen = document.getElementById('welcomeScreen');
+    const welcomeDesc = document.getElementById('welcomeDesc');
+    const welcomeTitle = welcomeScreen.querySelector('h2');
+    let pcName = 'Developer';
+    const greetings = [
+      "Let's build something great today.",
+      'Ready to ship your next idea.',
+      'What are we creating today?',
+      "Let's turn ideas into clean code."
+    ];
+    function updateWelcome(hasKey) {
+      if (hasKey) {
+        welcomeTitle.textContent = 'Hello, ' + pcName;
+        welcomeDesc.textContent = greetings[Math.floor(Math.random() * greetings.length)];
+        btnWelcomeSettings.style.display = 'none';
+      } else {
+        welcomeTitle.textContent = 'RiDa Code';
+        welcomeDesc.textContent = 'Enter your official Gemini API Key in Settings to start coding with RiDa Code.';
+        btnWelcomeSettings.style.display = 'inline-block';
+      }
+    }
+    const btnWelcomeSettings = document.getElementById('btnWelcomeSettings');
+    const headerTitle = document.getElementById('headerTitle');
+    const attachmentsEl = document.getElementById('attachments');
+    const mentionsPopup = document.getElementById('mentionsPopup');
+    const contextPopover = document.getElementById('contextPopover');
+    const modelPopover = document.getElementById('modelPopover');
+    const activeModelLabel = document.getElementById('activeModelLabel');
+    const queuePanel = document.getElementById('queuePanel');
+    const queueList = document.getElementById('queueList');
+    const btnSend = document.getElementById('btnSend');
+    const btnMic = document.getElementById('btnMic');
+    const historyDrawer = document.getElementById('historyDrawer');
+    const convListEl = document.getElementById('convList');
+
+    let isBusy = false;
+    let attachments = [];
+    let messageQueue = [];
+    let recognition = null;
+    let isRecording = false;
+    let currentModel = 'gemini-2.5-flash';
+    let currentConvId = '';
+
+    function formatRelTime(ts) {
+      const diff = Math.floor((Date.now() - ts) / 1000);
+      if (diff < 60) return 'now';
+      if (diff < 3600) return Math.floor(diff / 60) + 'm';
+      if (diff < 86400) return Math.floor(diff / 3600) + 'h';
+      return Math.floor(diff / 86400) + 'd';
+    }
+
+    function renderConversations(convs) {
+      convListEl.innerHTML = '';
+      (convs || []).forEach((c) => {
+        const row = document.createElement('div');
+        row.className = 'conv-item' + (c.id === currentConvId ? ' active' : '');
+        row.innerHTML = '<span class="conv-title">' + c.title + '</span><span class="conv-time">' + formatRelTime(c.updatedAt) + '</span>';
+        row.onclick = () => {
+          vscode.postMessage({ type: 'loadConversation', id: c.id });
+          historyDrawer.classList.remove('visible');
+        };
+        convListEl.appendChild(row);
+      });
+    }
+
+    document.getElementById('btnOpenDrawer').onclick = () => historyDrawer.classList.add('visible');
+    document.getElementById('btnCloseDrawer').onclick = () => historyDrawer.classList.remove('visible');
+    document.getElementById('btnNewConv').onclick = () => {
+      vscode.postMessage({ type: 'newConversation' });
+      historyDrawer.classList.remove('visible');
+    };
+    document.getElementById('btnDrawerSettings').onclick = () => {
+      vscode.postMessage({ type: 'openSettings' });
+      historyDrawer.classList.remove('visible');
+    };
+
+    function closePopovers() {
+      contextPopover.classList.remove('visible');
+      modelPopover.classList.remove('visible');
+      thinkingPopover.classList.remove('visible');
+      mentionsPopup.classList.remove('visible');
+    }
+
+    function autoResize() {
+      promptInput.style.height = 'auto';
+      promptInput.style.height = Math.min(promptInput.scrollHeight, 140) + 'px';
+    }
+
+    function addMessage(role, text) {
+      if (welcomeScreen) welcomeScreen.style.display = 'none';
+      const div = document.createElement('div');
+      div.className = 'msg ' + role;
+      div.textContent = text;
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function addToolCard(text) {
+      const div = document.createElement('div');
+      div.className = 'tool-card';
+      div.textContent = text;
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function renderAttachments() {
+      attachmentsEl.innerHTML = '';
+      attachments.forEach((att, idx) => {
+        const badge = document.createElement('div');
+        badge.className = 'att-badge';
+        badge.innerHTML = att.label + ' <span data-idx="' + idx + '">✕</span>';
+        badge.querySelector('span').onclick = () => {
+          attachments.splice(idx, 1);
+          renderAttachments();
+        };
+        attachmentsEl.appendChild(badge);
+      });
+    }
+
+    function renderQueue() {
+      queueList.innerHTML = '';
+      if (messageQueue.length === 0) {
+        queuePanel.classList.remove('visible');
+        return;
+      }
+      queuePanel.classList.add('visible');
+      messageQueue.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'queue-item';
+        const label = document.createElement('span');
+        label.textContent = (idx + 1) + '. ' + item.text.slice(0, 45);
+        const del = document.createElement('button');
+        del.textContent = '✕';
+        del.className = 'ghost-btn';
+        del.onclick = () => {
+          messageQueue.splice(idx, 1);
+          renderQueue();
+        };
+        row.appendChild(label);
+        row.appendChild(del);
+        queueList.appendChild(row);
+      });
+    }
+
+    function dispatchOrQueue() {
+      const text = promptInput.value.trim();
+      if (!text && attachments.length === 0) return;
+
+      const payload = { text, attachments: [...attachments] };
+      promptInput.value = '';
+      autoResize();
+      attachments = [];
+      renderAttachments();
+      closePopovers();
+
+      if (isBusy) {
+        messageQueue.push(payload);
+        renderQueue();
+        return;
+      }
+      sendNow(payload);
+    }
+
+    function sendNow(payload) {
+      isBusy = true;
+      btnSend.classList.add('busy');
+      btnSend.title = 'Queue message (or click Stop in header)';
+      addMessage('user', payload.text || '[Attachments]');
+      showThinking();
+      vscode.postMessage({ type: 'sendMessage', text: payload.text, attachments: payload.attachments });
+    }
+
+    btnSend.onclick = dispatchOrQueue;
+
+    document.getElementById('btnPlus').onclick = (e) => {
+      e.stopPropagation();
+      const wasOpen = contextPopover.classList.contains('visible');
+      closePopovers();
+      if (!wasOpen) contextPopover.classList.add('visible');
+    };
+
+    document.getElementById('btnModel').onclick = (e) => {
+      e.stopPropagation();
+      const wasOpen = modelPopover.classList.contains('visible');
+      closePopovers();
+      if (!wasOpen) {
+        modelPopover.classList.add('visible');
+        vscode.postMessage({ type: 'fetchModels' });
+      }
+    };
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.composer-wrap')) closePopovers();
+    });
+
+    contextPopover.querySelectorAll('.popover-item').forEach((item) => {
+      item.onclick = () => {
+        const ctx = item.dataset.ctx;
+        closePopovers();
+        if (ctx === 'files') vscode.postMessage({ type: 'pickFiles' });
+        else if (ctx === 'folder') vscode.postMessage({ type: 'pickFolder' });
+        else if (ctx === 'mentions') {
+          promptInput.value += '@';
+          promptInput.focus();
+          vscode.postMessage({ type: 'getMentions', query: '' });
+        } else if (ctx === 'actions') {
+          promptInput.value = '/fix ' + promptInput.value;
+          promptInput.focus();
+        } else if (ctx === 'browser') {
+          const url = prompt('Enter URL to open & attach:');
+          if (url) {
+            attachments.push({ type: 'url', label: url, pathOrUrl: url });
+            renderAttachments();
+            vscode.postMessage({ type: 'openBrowser', url });
+          }
+        }
+      };
+    });
+
+    const GEMINI_SVG = '<img src="${geminiIconUri}" width="14" height="14" alt="Gemini" />';
+    const modelListEl = document.getElementById('modelList');
+    const thinkingPopover = document.getElementById('thinkingPopover');
+    let availableModels = [];
+    let unavailableReason = 'Set API Key in Settings';
+    let currentEffort = 'Medium';
+    let turnStartTime = 0;
+    let currentTurnSteps = [];
+    let thinkingEl = null;
+
+    function showThinking() {
+      removeThinking();
+      turnStartTime = Date.now();
+      currentTurnSteps = [];
+      thinkingEl = document.createElement('div');
+      thinkingEl.className = 'thinking-row';
+      thinkingEl.textContent = 'Thinking...';
+      messagesEl.appendChild(thinkingEl);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function removeThinking() {
+      if (thinkingEl) {
+        thinkingEl.remove();
+        thinkingEl = null;
+      }
+    }
+
+    function renderWorkedBlock() {
+      const elapsed = Math.max(1, Math.round((Date.now() - turnStartTime) / 1000));
+      const block = document.createElement('div');
+      block.className = 'worked-block';
+      const toggle = document.createElement('button');
+      toggle.className = 'worked-toggle';
+      toggle.textContent = 'Worked for ' + elapsed + 's ⌄';
+      const stepsDiv = document.createElement('div');
+      stepsDiv.className = 'worked-steps';
+      if (currentTurnSteps.length === 0) {
+        const s = document.createElement('div');
+        s.textContent = 'Generated response';
+        stepsDiv.appendChild(s);
+      } else {
+        currentTurnSteps.forEach((step) => {
+          const s = document.createElement('div');
+          if (typeof step === 'string') {
+            s.textContent = step;
+          } else {
+            s.style.cursor = 'pointer';
+            s.innerHTML =
+              'Edited <strong>' + step.file + '</strong> ' +
+              '<span style="color:#4ade80;">+' + step.added + '</span> ' +
+              '<span style="color:#f87171;">-' + step.removed + '</span>';
+            s.onclick = () => vscode.postMessage({
+              type: 'openDiff',
+              path: step.path,
+              beforeContent: step.beforeContent,
+              afterContent: step.afterContent
+            });
+          }
+          stepsDiv.appendChild(s);
+        });
+      }
+      toggle.onclick = () => stepsDiv.classList.toggle('open');
+      block.appendChild(toggle);
+      block.appendChild(stepsDiv);
+      messagesEl.appendChild(block);
+    }
+
+    function supportsThinking(modelId, label) {
+      const src = String(label || modelId || '');
+      const m = src.match(/([0-9]+(\\.[0-9]+)?)/);
+      return m ? parseFloat(m[1]) >= 3.5 : false;
+    }
+
+    function updateModelPillLabel(label) {
+      activeModelLabel.textContent = supportsThinking(currentModel, label) ? label + ' ' + currentEffort : label;
+    }
+
+    thinkingPopover.querySelectorAll('.popover-item').forEach((el) => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        currentEffort = el.dataset.effort;
+        thinkingPopover.querySelectorAll('.effort-check').forEach((c) => (c.textContent = ''));
+        el.querySelector('.effort-check').textContent = '✓';
+        vscode.postMessage({ type: 'setThinkingEffort', effort: currentEffort });
+        const found = availableModels.find((m) => m.id === currentModel);
+        if (found) updateModelPillLabel(found.label);
+        closePopovers();
+      };
+    });
+
+    function renderModels() {
+      modelListEl.innerHTML = '';
+      if (availableModels.length === 0) {
+        activeModelLabel.textContent = 'Model unavailable';
+        const empty = document.createElement('div');
+        empty.style.cssText = 'padding:6px 8px;font-size:11px;color:var(--muted);';
+        empty.textContent = 'Model unavailable (' + unavailableReason + ')';
+        modelListEl.appendChild(empty);
+        return;
+      }
+      availableModels.forEach((m) => {
+        const hasThink = supportsThinking(m.id, m.label);
+        const item = document.createElement('div');
+        item.className = 'popover-item';
+        const infoHtml = m.description
+          ? ' <span class="info-icon" title="' + String(m.description).replace(/"/g, '&quot;') + '">i</span>'
+          : '';
+        item.innerHTML =
+          '<span class="popover-item-left">' + GEMINI_SVG + ' ' + m.label + (hasThink ? ' <span style="opacity:0.6;font-size:11px;">' + currentEffort + '</span>' : '') + infoHtml + '</span>' +
+          '<span class="model-check">' + (m.id === currentModel ? '✓' : (hasThink ? '›' : '')) + '</span>';
+        item.onmouseenter = () => {
+          if (hasThink) {
+            const rect = item.getBoundingClientRect();
+            thinkingPopover.style.top = Math.min(rect.top, window.innerHeight - 170) + 'px';
+            thinkingPopover.style.left = Math.min(rect.right + 6, window.innerWidth - 165) + 'px';
+            thinkingPopover.classList.add('visible');
+          } else {
+            thinkingPopover.classList.remove('visible');
+          }
+        };
+        item.onclick = () => {
+          currentModel = m.id;
+          updateModelPillLabel(m.label);
+          renderModels();
+          vscode.postMessage({ type: 'setModel', model: currentModel });
+          closePopovers();
+        };
+        modelListEl.appendChild(item);
+      });
+    }
+    renderModels();
+
+    promptInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        dispatchOrQueue();
+      }
+    });
+
+    promptInput.addEventListener('input', () => {
+      autoResize();
+      const val = promptInput.value;
+      const match = val.match(/@([\\w./-]*)$/);
+      if (match) {
+        vscode.postMessage({ type: 'getMentions', query: match[1] });
+      } else {
+        mentionsPopup.classList.remove('visible');
+      }
+    });
+
+    const moreMenu = document.getElementById('moreMenu');
+    document.getElementById('btnSettings').onclick = (e) => {
+      e.stopPropagation();
+      moreMenu.classList.toggle('visible');
+    };
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#moreMenu') && !e.target.closest('#btnSettings')) {
+        moreMenu.classList.remove('visible');
+      }
+    });
+    moreMenu.querySelectorAll('.popover-item').forEach((item) => {
+      item.onclick = () => {
+        const act = item.dataset.more;
+        moreMenu.classList.remove('visible');
+        if (act === 'rename') vscode.postMessage({ type: 'renameConversation' });
+        else if (act === 'pin') vscode.postMessage({ type: 'pinConversation' });
+        else if (act === 'archive') vscode.postMessage({ type: 'archiveConversation' });
+        else if (act === 'fork') vscode.postMessage({ type: 'forkConversation' });
+        else if (act === 'settings') vscode.postMessage({ type: 'openSettings' });
+        else if (act === 'copy') {
+          const text = Array.from(messagesEl.querySelectorAll('.msg')).map((m) => m.textContent).join('\\n\\n');
+          navigator.clipboard?.writeText(text);
+        }
+      };
+    });
+    btnWelcomeSettings.onclick = () => vscode.postMessage({ type: 'openSettings' });
+    document.getElementById('btnClear').onclick = () => vscode.postMessage({ type: 'clearChat' });
+
+    btnMic.onclick = () => {
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRecognition) {
+        addMessage('error', 'SpeechRecognition is not supported in this VS Code webview.');
+        return;
+      }
+      if (isRecording && recognition) {
+        recognition.stop();
+        return;
+      }
+      recognition = new SpeechRecognition();
+      recognition.lang = 'id-ID';
+      recognition.interimResults = false;
+      recognition.onstart = () => {
+        isRecording = true;
+        btnMic.classList.add('recording');
+      };
+      recognition.onresult = (event) => {
+        const transcript = event.results[0][0].transcript;
+        promptInput.value += (promptInput.value ? ' ' : '') + transcript;
+        autoResize();
+      };
+      recognition.onerror = () => {
+        isRecording = false;
+        btnMic.classList.remove('recording');
+      };
+      recognition.onend = () => {
+        isRecording = false;
+        btnMic.classList.remove('recording');
+      };
+      recognition.start();
+    };
+
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      switch (msg.type) {
+        case 'init':
+          if (msg.pcName) pcName = msg.pcName;
+          updateWelcome(Boolean(msg.hasKey));
+          if (msg.currentConvId) currentConvId = msg.currentConvId;
+          if (msg.conversations) renderConversations(msg.conversations);
+          if (msg.model) {
+            currentModel = msg.model;
+            const matchItem = modelPopover.querySelector('[data-model="' + msg.model + '"]');
+            if (matchItem) {
+              activeModelLabel.textContent = matchItem.dataset.label;
+              modelPopover.querySelectorAll('.model-check').forEach((c) => (c.textContent = ''));
+              matchItem.querySelector('.model-check').textContent = '✓';
+            }
+          }
+          break;
+        case 'modelsList':
+          if (msg.models && msg.models.length) {
+            availableModels = msg.models;
+            const found = availableModels.find((m) => m.id === currentModel) || availableModels[0];
+            if (found) {
+              currentModel = found.id;
+              activeModelLabel.textContent = found.label;
+            }
+            renderModels();
+          }
+          break;
+        case 'modelsUnavailable':
+          availableModels = [];
+          unavailableReason = msg.reason || 'Set API Key in Settings';
+          renderModels();
+          break;
+        case 'apiKeyStatus':
+          if (msg.pcName) pcName = msg.pcName;
+          updateWelcome(Boolean(msg.hasKey));
+          break;
+        case 'attachmentsAdded':
+          attachments.push(...msg.items);
+          renderAttachments();
+          break;
+        case 'mentionsList':
+          mentionsPopup.innerHTML = '';
+          if (!msg.items.length) {
+            mentionsPopup.classList.remove('visible');
+            return;
+          }
+          msg.items.forEach((item) => {
+            const div = document.createElement('div');
+            div.className = 'popover-item';
+            div.innerHTML = '<span>@' + item.label + '</span><span style="opacity:0.6">' + item.kind + '</span>';
+            div.onclick = () => {
+              promptInput.value = promptInput.value.replace(/@([\\w./-]*)$/, '@' + item.value + ' ');
+              mentionsPopup.classList.remove('visible');
+              promptInput.focus();
+            };
+            mentionsPopup.appendChild(div);
+          });
+          mentionsPopup.classList.add('visible');
+          break;
+        case 'toolCall':
+          if (msg.name !== 'edit_file' && msg.name !== 'write_file') {
+            currentTurnSteps.push(msg.name + ' ' + JSON.stringify(msg.args));
+          }
+          if (thinkingEl) thinkingEl.textContent = 'Running ' + msg.name + '...';
+          break;
+        case 'toolResult':
+          if ((msg.name === 'edit_file' || msg.name === 'write_file') && msg.result && msg.result.success) {
+            const p = String(msg.result.path || '');
+            const file = p.split(/[\\\\/]/).pop() || p;
+            currentTurnSteps.push({
+              path: p,
+              file,
+              added: msg.result.added || 0,
+              removed: msg.result.removed || 0,
+              beforeContent: msg.result.beforeContent || '',
+              afterContent: msg.result.afterContent || ''
+            });
+          }
+          break;
+        case 'assistantReply':
+          removeThinking();
+          renderWorkedBlock();
+          addMessage('assistant', msg.text);
+          break;
+        case 'assistantError':
+          removeThinking();
+          addMessage('error', msg.error);
+          break;
+        case 'turnComplete':
+          isBusy = false;
+          btnSend.classList.remove('busy');
+          if (messageQueue.length > 0) {
+            const next = messageQueue.shift();
+            renderQueue();
+            sendNow(next);
+          }
+          break;
+        case 'conversationsList':
+          if (msg.currentConvId) currentConvId = msg.currentConvId;
+          renderConversations(msg.conversations);
+          break;
+        case 'titleUpdated':
+          if (msg.title) headerTitle.textContent = msg.title;
+          break;
+        case 'conversationLoaded':
+          currentConvId = msg.id;
+          if (msg.title) headerTitle.textContent = msg.title;
+          messagesEl.innerHTML = '';
+          (msg.messages || []).forEach((m) => addMessage(m.role, m.text));
+          break;
+        case 'chatCleared':
+          if (msg.currentConvId) currentConvId = msg.currentConvId;
+          messagesEl.innerHTML = '';
+          if (welcomeScreen) {
+            welcomeScreen.style.display = 'flex';
+            messagesEl.appendChild(welcomeScreen);
+          }
+          headerTitle.textContent = 'New Conversation';
+          messageQueue = [];
+          renderQueue();
+          break;
+      }
+    });
+
+    vscode.postMessage({ type: 'ready' });
+  </script>
+</body>
+</html>`;
+}
