@@ -137,28 +137,34 @@ export function getWebviewHtml(
       opacity: 0.85;
     }
     .user-msg-wrap:hover .user-msg-actions { opacity: 1; }
-    .msg.assistant pre {
+    .code-block-wrap {
       background: #141414;
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
+      border-radius: 10px;
+      margin: 8px 0;
+      overflow: hidden;
+    }
+    .code-block-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 10px;
+      background: #1b1b1c;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .code-block-actions { display: flex; align-items: center; gap: 4px; }
+    .msg.assistant pre {
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      padding: 10px 12px;
       overflow-x: auto;
-      margin: 6px 0;
-      position: relative;
+      margin: 0;
       font-family: var(--vscode-editor-font-family, monospace);
       font-size: 12px;
-    }
-    .copy-code-btn {
-      position: absolute;
-      top: 4px;
-      right: 4px;
-      background: rgba(255,255,255,0.1);
-      border: none;
-      color: var(--fg);
-      border-radius: 4px;
-      padding: 2px 6px;
-      font-size: 10px;
-      cursor: pointer;
+      line-height: 1.45;
     }
     .msg.assistant code {
       background: rgba(255,255,255,0.08);
@@ -841,14 +847,42 @@ export function getWebviewHtml(
       promptInput.style.height = Math.min(promptInput.scrollHeight, 140) + 'px';
     }
 
+    window.copyCodeBlock = function (btn) {
+      const codeEl = btn.closest('.code-block-wrap')?.querySelector('code');
+      if (codeEl) navigator.clipboard?.writeText(codeEl.textContent || '');
+    };
+    window.mentionCodeBlock = function (btn) {
+      const wrap = btn.closest('.code-block-wrap');
+      const codeEl = wrap?.querySelector('code');
+      const lang = wrap?.querySelector('.code-block-header span')?.textContent || 'code';
+      if (codeEl) {
+        const snippet = '\\n\\x60\\x60\\x60' + lang + '\\n' + (codeEl.textContent || '') + '\\n\\x60\\x60\\x60\\n';
+        promptInput.value += snippet;
+        autoResize();
+        promptInput.focus();
+      }
+    };
+
     function escapeHtml(s) {
       return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
     function renderMarkdown(text) {
       let html = escapeHtml(text || '');
-      html = html.replace(/\\x60\\x60\\x60([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\\x60\\x60\\x60/g, function (_m, _lang, code) {
-        return '<pre><button class="copy-code-btn" onclick="navigator.clipboard?.writeText(this.nextSibling.textContent)">Copy</button><code>' + code + '</code></pre>';
+      html = html.replace(/\\x60\\x60\\x60([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\\x60\\x60\\x60/g, function (_m, lang, code) {
+        const label = lang || 'code';
+        const mentionSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>';
+        const copySvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+        return '<div class="code-block-wrap">' +
+          '<div class="code-block-header">' +
+            '<span>' + label + '</span>' +
+            '<div class="code-block-actions">' +
+              '<button class="ghost-btn" title="Mention in prompt" onclick="mentionCodeBlock(this)">' + mentionSvg + '</button>' +
+              '<button class="ghost-btn" title="Copy code" onclick="copyCodeBlock(this)">' + copySvg + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<pre><code>' + code + '</code></pre>' +
+        '</div>';
       });
       html = html.replace(/\\x60([^\\x60]+)\\x60/g, '<code>$1</code>');
       html = html.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
