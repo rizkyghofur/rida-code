@@ -237,14 +237,101 @@ function scanMcpConfig(filePath: string): CustomItem[] {
   return found;
 }
 
+function scanPlugins(pluginsDir: string): { skills: CustomItem[]; subagents: CustomItem[]; mcpTools: CustomItem[] } {
+  const skills: CustomItem[] = [];
+  const subagents: CustomItem[] = [];
+  const mcpTools: CustomItem[] = [];
+  if (!fs.existsSync(pluginsDir)) return { skills, subagents, mcpTools };
+  try {
+    for (const p of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+      if (!p.isDirectory()) continue;
+      const pluginRoot = path.join(pluginsDir, p.name);
+      const pluginSkillsDir = path.join(pluginRoot, 'skills');
+      if (fs.existsSync(pluginSkillsDir)) {
+        const directSkill = path.join(pluginSkillsDir, 'SKILL.md');
+        if (fs.existsSync(directSkill)) {
+          const raw = fs.readFileSync(directSkill, 'utf8').slice(0, 4000);
+          const descMatch = raw.match(/description:\s*(.+)/i);
+          skills.push({
+            id: `auto-skill-${p.name}`,
+            name: p.name,
+            description: descMatch ? descMatch[1].trim() : `Plugin skill (${p.name})`,
+            content: raw,
+            filePath: directSkill,
+            enabled: true,
+            scope: 'Global'
+          });
+        }
+        skills.push(...scanSkillsDir(pluginSkillsDir));
+      }
+      const pluginAgentsDir = path.join(pluginRoot, 'agents');
+      if (fs.existsSync(pluginAgentsDir)) {
+        for (const a of fs.readdirSync(pluginAgentsDir, { withFileTypes: true })) {
+          if (!a.isFile() || !a.name.endsWith('.md')) continue;
+          const agentFile = path.join(pluginAgentsDir, a.name);
+          const raw = fs.readFileSync(agentFile, 'utf8').slice(0, 4000);
+          const descMatch = raw.match(/description:\s*(.+)/i);
+          const name = a.name.replace(/\.md$/, '');
+          subagents.push({
+            id: `auto-sub-${name}`,
+            name,
+            description: descMatch ? descMatch[1].trim() : `Plugin subagent (${p.name})`,
+            content: raw,
+            filePath: agentFile,
+            enabled: true,
+            scope: 'Global'
+          });
+        }
+      }
+      for (const mcpFile of ['.mcp.json', 'mcp.json']) {
+        const fullMcp = path.join(pluginRoot, mcpFile);
+        if (fs.existsSync(fullMcp)) mcpTools.push(...scanMcpConfig(fullMcp));
+      }
+    }
+  } catch {
+    // Ignore unreadable plugin directories
+  }
+  return { skills, subagents, mcpTools };
+}
+
+function scanGeminiRules(home: string): CustomItem[] {
+  const rules: CustomItem[] = [];
+  const geminiMd = path.join(home, '.gemini', 'GEMINI.md');
+  if (fs.existsSync(geminiMd)) {
+    try {
+      const raw = fs.readFileSync(geminiMd, 'utf8').slice(0, 12000);
+      rules.push({
+        id: 'auto-rule-gemini-md',
+        name: 'GEMINI.md',
+        description: 'Global rules from ~/.gemini/GEMINI.md',
+        content: raw,
+        filePath: geminiMd,
+        enabled: true,
+        scope: 'Global'
+      });
+    } catch {
+      // Ignore unreadable GEMINI.md
+    }
+  }
+  return rules;
+}
+
 export function getCustomizations(context: vscode.ExtensionContext): CustomizationsData {
   const saved = context.globalState.get<CustomizationsData>(STORAGE_KEY, DEFAULT_DATA);
   const home = os.homedir();
+  const pluginItems = scanPlugins(path.join(home, '.gemini', 'config', 'plugins'));
+  const autoRules = scanGeminiRules(home);
   const autoSkills = [
+    ...scanSkillsDir(path.join(home, '.gemini', 'skills')),
     ...scanSkillsDir(path.join(home, '.gemini', 'config', 'skills')),
-    ...scanSkillsDir(path.join(home, '.agents', 'skills'))
+    ...scanSkillsDir(path.join(home, '.agents', 'skills')),
+    ...pluginItems.skills
   ];
-  const autoMcp = scanMcpConfig(path.join(home, '.gemini', 'antigravity', 'mcp_config.json'));
+  const autoMcp = [
+    ...scanMcpConfig(path.join(home, '.gemini', 'config', 'mcp_config.json')),
+    ...scanMcpConfig(path.join(home, '.gemini', 'antigravity', 'mcp_config.json')),
+    ...pluginItems.mcpTools
+  ];
 
   const mergeUnique = (base: CustomItem[], extra: CustomItem[]) => {
     const names = new Set(base.map((i) => i.name));
@@ -252,9 +339,9 @@ export function getCustomizations(context: vscode.ExtensionContext): Customizati
   };
 
   return {
-    rules: saved.rules,
+    rules: mergeUnique(saved.rules, autoRules),
     skills: mergeUnique(saved.skills, autoSkills),
-    subagents: saved.subagents,
+    subagents: mergeUnique(saved.subagents, pluginItems.subagents),
     mcpTools: mergeUnique(saved.mcpTools, autoMcp)
   };
 }
@@ -275,10 +362,21 @@ export function estimateTokens(items: CustomItem[]): number {
 export function buildCustomizationsPrompt(context: vscode.ExtensionContext): string {
   const data = getCustomizations(context);
   const sections: string[] = [];
+  const MAX_RULES_CHARS = 28000;
+  const MAX_TOTAL_CHARS = 64000;
 
   const activeRules = data.rules.filter((r) => r.enabled);
   if (activeRules.length) {
-    sections.push('## Rules\n' + activeRules.map((r) => `- ${r.name}: ${r.content}`).join('\n'));
+    let rulesChars = 0;
+    const ruleLines = activeRules.map((r) => {
+      const full = `- ${r.name}: ${r.content}`;
+      if (rulesChars + full.length > MAX_RULES_CHARS && r.filePath) {
+        return `- ${r.name} (demoted to path pointer; read_file ${r.filePath} if needed): ${r.description}`;
+      }
+      rulesChars += full.length;
+      return full.slice(0, MAX_RULES_CHARS);
+    });
+    sections.push('## Rules\n' + ruleLines.join('\n'));
   }
 
   const activeSkills = data.skills.filter((s) => s.enabled);
@@ -286,11 +384,12 @@ export function buildCustomizationsPrompt(context: vscode.ExtensionContext): str
     sections.push(
       '## Skills (IMPORTANT: if a skill matches the task, call read_file on its SKILL.md path first and follow its instructions)\n' +
         activeSkills
-          .map((s) =>
-            s.filePath
-              ? `- ${s.name} (${s.filePath}): ${s.description}`
-              : `- ${s.name}: ${s.description}\n  Instructions: ${s.content}`
-          )
+          .map((s) => {
+            const desc = (s.description || '').slice(0, 140);
+            return s.filePath
+              ? `- ${s.name} (${s.filePath}): ${desc}`
+              : `- ${s.name}: ${desc}\n  Instructions: ${s.content.slice(0, 600)}`;
+          })
           .join('\n')
     );
   }
@@ -299,7 +398,7 @@ export function buildCustomizationsPrompt(context: vscode.ExtensionContext): str
   if (activeSubagents.length) {
     sections.push(
       '## Subagents (delegate using invoke_subagent(role, prompt))\n' +
-        activeSubagents.map((a) => `- ${a.name}: ${a.content}`).join('\n')
+        activeSubagents.map((a) => `- ${a.name}: ${(a.description || a.content).slice(0, 240)}`).join('\n')
     );
   }
 
@@ -307,9 +406,10 @@ export function buildCustomizationsPrompt(context: vscode.ExtensionContext): str
   if (activeMcp.length) {
     sections.push(
       '## MCP Tools (execute using call_mcp_tool(serverName, toolName, arguments))\n' +
-        activeMcp.map((m) => `- serverName="${m.name}" (${m.content}): ${m.description}`).join('\n')
+        activeMcp.map((m) => `- serverName="${m.name}" (${m.content}): ${m.description.slice(0, 140)}`).join('\n')
     );
   }
 
-  return sections.join('\n\n');
+  const combined = sections.join('\n\n');
+  return combined.length > MAX_TOTAL_CHARS ? combined.slice(0, MAX_TOTAL_CHARS) + '\n...[truncated to budget]' : combined;
 }

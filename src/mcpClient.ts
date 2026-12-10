@@ -10,19 +10,44 @@ interface McpServerConfig {
   url?: string;
 }
 
+function loadAllMcpServers(): Record<string, McpServerConfig> {
+  const home = os.homedir();
+  const merged: Record<string, McpServerConfig> = {};
+  const candidateFiles = [
+    path.join(home, '.gemini', 'antigravity', 'mcp_config.json'),
+    path.join(home, '.gemini', 'config', 'mcp_config.json')
+  ];
+  const pluginsDir = path.join(home, '.gemini', 'config', 'plugins');
+  if (fs.existsSync(pluginsDir)) {
+    try {
+      for (const p of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        if (!p.isDirectory()) continue;
+        candidateFiles.push(path.join(pluginsDir, p.name, '.mcp.json'));
+        candidateFiles.push(path.join(pluginsDir, p.name, 'mcp.json'));
+      }
+    } catch {
+      // Ignore
+    }
+  }
+  for (const file of candidateFiles) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const cfg = JSON.parse(fs.readFileSync(file, 'utf8')) as { mcpServers?: Record<string, McpServerConfig> };
+      Object.assign(merged, cfg.mcpServers || {});
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+  return merged;
+}
+
 export async function callMcpToolStdio(
   serverName: string,
   toolName: string,
   args: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  const cfgPath = path.join(os.homedir(), '.gemini', 'antigravity', 'mcp_config.json');
-  if (!fs.existsSync(cfgPath)) {
-    return { error: 'mcp_config.json not found.' };
-  }
-  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
-    mcpServers?: Record<string, McpServerConfig>;
-  };
-  const server = cfg.mcpServers?.[serverName];
+  const servers = loadAllMcpServers();
+  const server = servers[serverName];
   if (!server) {
     return { error: `MCP server "${serverName}" not found.` };
   }
