@@ -55,7 +55,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.view = webviewView;
     webviewView.webview.options = {
       enableScripts: true,
-      localResourceRoots: [this.context.extensionUri],
+      localResourceRoots: [
+        this.context.extensionUri,
+        this.context.globalStorageUri,
+        ...(vscode.workspace.workspaceFolders || []).map((f) => f.uri),
+      ],
     };
 
     const geminiIconUri = webviewView.webview
@@ -91,6 +95,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             general: getGeneralSettings(this.context),
             conversations,
             currentConvId: this.currentConvId,
+            artifacts: this.listConversationArtifacts(this.currentConvId),
           });
           if (hasKey) {
             await this.fetchAndSendModels();
@@ -113,13 +118,27 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             this.currentConvId = conv.id;
             this.currentConvTitle = conv.title;
             this.history = (conv.geminiHistory || []) as GeminiContent[];
-            this.uiMessages = conv.uiMessages || [];
+            this.uiMessages = (conv.uiMessages || []).map((m) => {
+              if (m.workMeta && Array.isArray(m.workMeta.steps)) {
+                const steps = m.workMeta.steps.map((st) => {
+                  const rec = st as Record<string, unknown>;
+                  const fp = typeof rec.filePath === "string" ? rec.filePath : "";
+                  if (fp && /\.(png|jpe?g|webp|gif)$/i.test(fp) && fs.existsSync(fp) && this.view) {
+                    return { ...rec, imageUri: this.view.webview.asWebviewUri(vscode.Uri.file(fp)).toString() };
+                  }
+                  return st;
+                });
+                return { ...m, workMeta: { ...m.workMeta, steps } };
+              }
+              return m;
+            });
             if (this.view) this.view.title = conv.title;
             this.view?.webview.postMessage({
               type: "conversationLoaded",
               id: conv.id,
               title: conv.title,
               messages: this.uiMessages,
+              artifacts: this.listConversationArtifacts(conv.id),
             });
           }
           break;
@@ -129,6 +148,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             (c) => c.id !== msg.id,
           );
           await saveConversations(this.context, remaining);
+          if (msg.id) {
+            fs.promises.rm(this.getArtifactDir(String(msg.id)), { recursive: true, force: true }).catch(() => {});
+          }
           this.sendConversationsList();
           break;
         }
@@ -365,7 +387,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             const [rawPath, hash] = target.split("#");
             const decoded = decodeURIComponent(rawPath);
             const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
-            const filePath = path.isAbsolute(decoded) ? decoded : path.resolve(root, decoded);
+            let filePath = path.isAbsolute(decoded) ? decoded : path.resolve(root, decoded);
+            if (!fs.existsSync(filePath) && !path.isAbsolute(decoded)) {
+              const artCandidate = path.join(this.getArtifactDir(), path.basename(decoded));
+              if (fs.existsSync(artCandidate)) {
+                filePath = artCandidate;
+              } else {
+                const found = await vscode.workspace.findFiles(`**/${decoded.replace(/^[./]+/, "")}`, "**/node_modules/**", 1);
+                if (found[0]) filePath = found[0].fsPath;
+              }
+            }
             const uri = vscode.Uri.file(filePath);
             if (hash && /^L\d+/i.test(hash)) {
               const line = Math.max(0, parseInt(hash.replace(/^L/i, ""), 10) - 1);
@@ -590,6 +621,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  private getArtifactDir(convId: string = this.currentConvId): string {
+    return path.join(this.context.globalStorageUri.fsPath, "artifacts", convId);
+  }
+
+  private listConversationArtifacts(
+    convId: string = this.currentConvId,
+  ): Array<{ filename: string; path: string }> {
+    const dir = this.getArtifactDir(convId);
+    if (!fs.existsSync(dir)) return [];
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => ({ filename: e.name, path: path.join(dir, e.name) }));
+    } catch {
+      return [];
+    }
+  }
+
   public clearHistory(): void {
     this.history = [];
     this.uiMessages = [];
@@ -799,17 +848,34 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       fullPrompt = `${fullPrompt}\n\n--- Context ---\n${ctxBlocks.join("\n\n")}`;
     }
 
-    const savedAttachments: SavedAttachmentRef[] = attachments.map((a) => ({
-      type: a.type,
-      label: a.label,
-      pathOrUrl: a.pathOrUrl,
-    }));
+    const savedAttachments: SavedAttachmentRef[] = [];
+    const artDir = this.getArtifactDir();
+    for (let idx = 0; idx < attachments.length; idx++) {
+      const a = attachments[idx];
+      let refPath = a.pathOrUrl;
+      if (a.mimeType && a.base64Data) {
+        try {
+          await fs.promises.mkdir(artDir, { recursive: true });
+          const safeBase = path.basename(a.label || "media").replace(/[^a-zA-Z0-9._-]/g, "_");
+          const storedPath = path.join(artDir, `${Date.now()}_${idx}_${safeBase}`);
+          await fs.promises.writeFile(storedPath, Buffer.from(a.base64Data, "base64"));
+          refPath = storedPath;
+        } catch {
+          // Keep original pathOrUrl if copy fails
+        }
+      }
+      savedAttachments.push({ type: a.type, label: a.label, pathOrUrl: refPath });
+    }
     userParts.unshift({ text: fullPrompt });
     this.history.push({ role: "user", parts: userParts });
     this.uiMessages.push({
       role: "user",
       text: text || "[Attachments]",
       attachments: savedAttachments.length ? savedAttachments : undefined,
+    });
+    this.view?.webview.postMessage({
+      type: "artifactsUpdated",
+      artifacts: this.listConversationArtifacts(this.currentConvId),
     });
     await this.executeCurrentHistory();
   }
@@ -904,13 +970,27 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                 type: "detail",
                 filePath: ap,
                 title: `Created Artifact: ${fn}`,
-                detail: `Stored in conversation artifacts: ${ap}`
+                detail: `Stored in conversation artifacts: ${ap}`,
+                artifact: {
+                  filename: fn,
+                  path: ap,
+                  title: String(res.title || fn),
+                  summary: String(res.summary || ""),
+                },
+              });
+            } else if (name === "list_artifacts") {
+              const arts = (res.artifacts as Array<{ filename: string }>) || [];
+              turnSteps.push({
+                type: "detail",
+                title: `Listed conversation artifacts (${arts.length} items)`,
+                detail: arts.map((a) => a.filename).join("\n") || "(empty)"
               });
             } else if (name === "generate_image" && res.success) {
               const gp = String(res.path || "");
               turnSteps.push({
                 type: "detail",
                 filePath: gp,
+                imageUri: gp && this.view ? this.view.webview.asWebviewUri(vscode.Uri.file(gp)).toString() : undefined,
                 title: `Generated ${path.basename(gp) || "image"}`,
                 detail: `Saved to: ${gp}`
               });
@@ -936,7 +1016,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         buildCustomizationsPrompt(this.context),
         this.thinkingEffort,
         getGeneralSettings(this.context).permissionPreset,
-        path.join(this.context.globalStorageUri.fsPath, "artifacts", this.currentConvId),
+        this.getArtifactDir(),
       );
 
       this.history = result.updatedHistory;
