@@ -754,8 +754,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     if (editor && editor.document.uri.scheme === "file") {
       const selText = editor.document.getText(editor.selection).slice(0, 4000);
       const activeRel = path.relative(root, editor.document.fileName).replace(/\\/g, "/");
+      const diags = vscode.languages
+        .getDiagnostics(editor.document.uri)
+        .filter((d) => d.severity <= vscode.DiagnosticSeverity.Warning)
+        .slice(0, 10)
+        .map((d) => `L${d.range.start.line + 1}: ${d.message}`);
       ctxBlocks.push(
         `[Active Editor: ${activeRel} (line ${editor.selection.active.line + 1})]` +
+          (diags.length ? `\nDiagnostics:\n${diags.join("\n")}` : "") +
           (selText ? `\nSelected code:\n${selText}` : ""),
       );
     }
