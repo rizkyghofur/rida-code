@@ -370,6 +370,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           break;
         }
         case "retryLastTurn": {
+          if (this.history.length === 0) {
+            this.view?.webview.postMessage({ type: "turnComplete" });
+            break;
+          }
           await this.executeCurrentHistory();
           break;
         }
@@ -676,7 +680,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private async transcribeAudioBase64(base64Data: string, mimeType: string): Promise<void> {
     const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
     if (!apiKey) {
-      this.view?.webview.postMessage({ type: "assistantError", error: "Set Gemini API Key in Settings first." });
+      this.view?.webview.postMessage({ type: "assistantError", error: "Set Gemini API Key in Settings first.", noRetry: true });
       return;
     }
     if (!base64Data) return;
@@ -706,12 +710,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         const rawErr = await res.text();
         this.view?.webview.postMessage({
           type: "assistantError",
-          error: `Audio transcription failed: ${this.extractFriendlyErrorMessage(rawErr)}`
+          error: `Audio transcription failed: ${this.extractFriendlyErrorMessage(rawErr)}`,
+          noRetry: true
         });
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      this.view?.webview.postMessage({ type: "assistantError", error: `Audio transcription failed: ${message}` });
+      this.view?.webview.postMessage({ type: "assistantError", error: `Audio transcription failed: ${message}`, noRetry: true });
     }
   }
 
@@ -720,7 +725,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
     if (!apiKey) {
       this.view?.webview.postMessage({ type: "recordState", recording: false });
-      this.view?.webview.postMessage({ type: "assistantError", error: "Set Gemini API Key in Settings first." });
+      this.view?.webview.postMessage({ type: "assistantError", error: "Set Gemini API Key in Settings first.", noRetry: true });
       return;
     }
     const outPath = path.join(os.tmpdir(), `rida-voice-${Date.now()}.wav`);
@@ -773,7 +778,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             const msg = errBuf.includes("ERR:NO_MIC")
               ? "No system microphone device detected."
               : `System audio recording failed${errBuf ? `: ${errBuf.slice(0, 140)}` : "."}`;
-            this.view?.webview.postMessage({ type: "assistantError", error: msg });
+            this.view?.webview.postMessage({ type: "assistantError", error: msg, noRetry: true });
             fs.promises.unlink(outPath).catch(() => {});
             this.recFilePath = undefined;
           }
@@ -794,7 +799,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this.view?.webview.postMessage({ type: "recordState", recording: false });
       this.view?.webview.postMessage({
         type: "assistantError",
-        error: `System recorder "${cmd}" not found. Install sox/alsa-utils to use voice input.`
+        error: `System recorder "${cmd}" not found. Install sox/alsa-utils to use voice input.`,
+        noRetry: true
       });
     });
   }
@@ -848,7 +854,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.view?.webview.postMessage({ type: "assistantError", error: `Failed to read recorded audio: ${msg}` });
+      this.view?.webview.postMessage({ type: "assistantError", error: `Failed to read recorded audio: ${msg}`, noRetry: true });
     }
   }
 
@@ -1025,6 +1031,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this.view?.webview.postMessage({
         type: "assistantError",
         error: "Gemini API Key is not set. Please enter your API key above.",
+        noRetry: true,
       });
       return;
     }
@@ -1113,6 +1120,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             this.view?.webview.postMessage({
               type: "assistantError",
               error: `${att.label} melebihi batas maksimal 25 MB (${(byteLen / (1024 * 1024)).toFixed(1)} MB).`,
+              noRetry: true,
             });
             ctxBlocks.push(`[Skipped attachment over 25 MB limit: ${att.label}]`);
             continue;
@@ -1195,6 +1203,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this.view?.webview.postMessage({
         type: "assistantError",
         error: "Gemini API Key is not set. Please set it in Settings.",
+        noRetry: true,
       });
       return;
     }
@@ -1477,6 +1486,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           this.view?.webview.postMessage({
             type: "assistantError",
             error: `${path.basename(fsPath)} melebihi batas maksimal 25 MB (${(st.size / (1024 * 1024)).toFixed(1)} MB).`,
+            noRetry: true,
           });
           continue;
         }
