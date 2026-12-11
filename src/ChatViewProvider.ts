@@ -2,6 +2,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { execFile } from "child_process";
+import { promisify } from "util";
+
+const execFileAsync = promisify(execFile);
 import { GeminiContent, runGeminiAgentTurn } from "./geminiClient";
 import { SettingsPanel } from "./SettingsPanel";
 import {
@@ -27,18 +31,24 @@ interface AttachmentItem {
   base64Data?: string;
 }
 
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+
 const MIME_MAP: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
   ".pdf": "application/pdf",
   ".mp4": "video/mp4",
   ".webm": "video/webm",
   ".mov": "video/quicktime",
   ".mp3": "audio/mp3",
   ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
 };
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -122,6 +132,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             this.currentConvTitle = conv.title;
             this.history = (conv.geminiHistory || []) as GeminiContent[];
             this.uiMessages = (conv.uiMessages || []).map((m) => {
+              let nextMsg = m;
               if (m.workMeta && Array.isArray(m.workMeta.steps)) {
                 const steps = m.workMeta.steps.map((st) => {
                   const rec = st as Record<string, unknown>;
@@ -131,9 +142,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                   }
                   return st;
                 });
-                return { ...m, workMeta: { ...m.workMeta, steps } };
+                nextMsg = { ...nextMsg, workMeta: { ...m.workMeta, steps } };
               }
-              return m;
+              if (Array.isArray(m.attachments) && this.view) {
+                const atts = m.attachments.map((att) => {
+                  if (att.mimeType && att.pathOrUrl && fs.existsSync(att.pathOrUrl)) {
+                    return { ...att, previewUri: this.view!.webview.asWebviewUri(vscode.Uri.file(att.pathOrUrl)).toString() };
+                  }
+                  return att;
+                });
+                nextMsg = { ...nextMsg, attachments: atts };
+              }
+              return nextMsg;
             });
             if (this.view) this.view.title = conv.title;
             this.view?.webview.postMessage({
@@ -240,30 +260,51 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             openLabel: "Attach Files",
           });
           if (uris?.length) {
-            const items: AttachmentItem[] = [];
-            for (const uri of uris) {
-              const ext = path.extname(uri.fsPath).toLowerCase();
-              const mimeType = MIME_MAP[ext];
-              if (mimeType) {
-                const buf = await fs.promises.readFile(uri.fsPath);
-                items.push({
-                  type: "file",
-                  label: path.basename(uri.fsPath),
-                  pathOrUrl: uri.fsPath,
-                  mimeType,
-                  base64Data: buf.toString("base64"),
-                });
-              } else {
-                const content = await this.safeReadFile(uri.fsPath);
-                items.push({
-                  type: "file",
-                  label: path.basename(uri.fsPath),
-                  pathOrUrl: uri.fsPath,
-                  content,
-                });
-              }
+            const items = await this.buildAttachmentsFromPaths(uris.map((u) => u.fsPath));
+            if (items.length) {
+              this.view?.webview.postMessage({ type: "attachmentsAdded", items });
             }
+          }
+          break;
+        }
+        case "attachPaths": {
+          const rawPaths = Array.isArray(msg.paths) ? msg.paths.map((p: unknown) => String(p || "")) : [];
+          const cleanPaths = rawPaths
+            .map((p: string) => p.trim())
+            .filter(Boolean)
+            .map((p: string) => (p.startsWith("file://") ? vscode.Uri.parse(p).fsPath : p));
+          const items = await this.buildAttachmentsFromPaths(cleanPaths);
+          if (items.length) {
             this.view?.webview.postMessage({ type: "attachmentsAdded", items });
+          }
+          break;
+        }
+        case "pasteClipboardFiles": {
+          if (process.platform === "win32") {
+            try {
+              const { stdout } = await execFileAsync(
+                "powershell.exe",
+                [
+                  "-NoProfile",
+                  "-STA",
+                  "-Command",
+                  "Add-Type -AssemblyName System.Windows.Forms; $f = [System.Windows.Forms.Clipboard]::GetFileDropList(); if ($f -and $f.Count -gt 0) { $f | ForEach-Object { $_ } }",
+                ],
+                { timeout: 3000 },
+              );
+              const filePaths = stdout
+                .split(/\r?\n/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              if (filePaths.length > 0) {
+                const items = await this.buildAttachmentsFromPaths(filePaths);
+                if (items.length) {
+                  this.view?.webview.postMessage({ type: "attachmentsAdded", items });
+                }
+              }
+            } catch {
+              // Ignore clipboard read failure
+            }
           }
           break;
         }
@@ -401,11 +442,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               }
             }
             const uri = vscode.Uri.file(filePath);
-            if (hash && /^L\d+/i.test(hash)) {
-              const line = Math.max(0, parseInt(hash.replace(/^L/i, ""), 10) - 1);
+            const rangeMatch = hash ? hash.match(/^L(\d+)(?:-L?(\d+))?/i) : null;
+            if (rangeMatch) {
+              const startLine = Math.max(0, parseInt(rangeMatch[1], 10) - 1);
+              const endLine = rangeMatch[2]
+                ? Math.max(startLine, parseInt(rangeMatch[2], 10) - 1)
+                : startLine;
               const doc = await vscode.workspace.openTextDocument(uri);
               await vscode.window.showTextDocument(doc, {
-                selection: new vscode.Range(line, 0, line, 0)
+                selection: new vscode.Range(startLine, 0, endLine, 0)
               });
             } else {
               await vscode.commands.executeCommand("vscode.open", uri);
@@ -480,10 +525,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           break;
         }
         case "rejectAllChanges": {
-          const changes = (msg.changes || []) as Array<{ path: string; beforeContent: string }>;
+          const changes = (msg.changes || []) as Array<{ path: string; beforeContent: string; existedBefore?: boolean }>;
           for (const c of changes) {
             if (c.path) {
-              await fs.promises.writeFile(c.path, String(c.beforeContent ?? ""), "utf8");
+              if (c.existedBefore === false) {
+                if (fs.existsSync(c.path)) {
+                  await fs.promises.unlink(c.path);
+                }
+              } else {
+                await fs.promises.writeFile(c.path, String(c.beforeContent ?? ""), "utf8");
+              }
             }
           }
           vscode.window.showInformationMessage(`RiDa Code: Reverted ${changes.length} file(s).`);
@@ -825,12 +876,25 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     if (attachments.length > 0) {
       for (const att of attachments) {
         if (att.mimeType && att.base64Data) {
-          const byteLen = Buffer.byteLength(att.base64Data, "base64");
-          if (byteLen > 15 * 1024 * 1024) {
+          const rawBuf = Buffer.from(att.base64Data, "base64");
+          const byteLen = rawBuf.byteLength;
+          if (byteLen > MAX_UPLOAD_BYTES) {
+            this.view?.webview.postMessage({
+              type: "assistantError",
+              error: `${att.label} melebihi batas maksimal 25 MB (${(byteLen / (1024 * 1024)).toFixed(1)} MB).`,
+            });
+            ctxBlocks.push(`[Skipped attachment over 25 MB limit: ${att.label}]`);
+            continue;
+          }
+          if (att.mimeType === "image/svg+xml") {
+            const svgText = rawBuf.toString("utf8").slice(0, 20000);
+            ctxBlocks.push(`[Attached SVG: ${att.label}]\n${svgText}`);
+          } else if (byteLen > 15 * 1024 * 1024) {
             const fileUri = await this.uploadLargeFile(
               apiKey,
               att.pathOrUrl,
               att.mimeType,
+              rawBuf,
             );
             if (fileUri) {
               userParts.push({ fileData: { mimeType: att.mimeType, fileUri } });
@@ -871,7 +935,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           // Keep original pathOrUrl if copy fails
         }
       }
-      savedAttachments.push({ type: a.type, label: a.label, pathOrUrl: refPath });
+      savedAttachments.push({
+        type: a.type,
+        label: a.label,
+        pathOrUrl: refPath,
+        ...(a.mimeType ? { mimeType: a.mimeType } : {}),
+        ...(a.content ? { content: a.content.slice(0, 1500) } : {}),
+      });
     }
     userParts.unshift({ text: fullPrompt });
     this.history.push({ role: "user", parts: userParts });
@@ -944,12 +1014,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               });
             } else if (name === "read_file") {
               const fp = String(res.path || "");
+              const fn = path.basename(fp) || fp;
               const content = String(res.content || "");
-              const lines = content ? content.split("\n").length : 0;
+              const sLine = typeof res.startLine === "number" ? res.startLine : undefined;
+              const eLine = typeof res.endLine === "number" ? res.endLine : undefined;
+              const rangeTag = sLine !== undefined ? `#L${sLine}${eLine && eLine !== sLine ? `-${eLine}` : ""}` : "";
               turnSteps.push({
                 type: "detail",
+                action: "Analyzed",
                 filePath: fp,
-                title: `Analyzed ${path.basename(fp) || fp} (${lines} lines)`,
+                fileName: fn,
+                startLine: sLine,
+                endLine: eLine,
+                title: `Analyzed ${fn}${rangeTag ? ` ${rangeTag}` : ""}`,
                 detail: content.slice(0, 1500)
               });
             } else if (name === "browser_fetch") {
@@ -992,6 +1069,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                 title: `Listed conversation artifacts (${arts.length} items)`,
                 detail: arts.map((a) => a.filename).join("\n") || "(empty)"
               });
+            } else if (name === "generate_pdf" && res.success) {
+              const pp = String(res.path || "");
+              const fn = String(res.filename || path.basename(pp));
+              turnSteps.push({
+                type: "detail",
+                filePath: pp,
+                title: `Generated PDF: ${fn}`,
+                detail: `Saved to: ${pp}`,
+                artifact: {
+                  filename: fn,
+                  path: pp,
+                  title: String(res.title || fn),
+                  summary: String(res.summary || ""),
+                  isPdf: true,
+                },
+              });
             } else if (name === "generate_image" && res.success) {
               const gp = String(res.path || "");
               turnSteps.push({
@@ -1006,6 +1099,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               turnSteps.push({
                 path: p,
                 file: path.basename(p) || p,
+                existedBefore: res.existedBefore !== false,
                 added: res.added || 0,
                 removed: res.removed || 0,
                 beforeContent: res.beforeContent || "",
@@ -1078,13 +1172,65 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  private async buildAttachmentsFromPaths(filePaths: string[]): Promise<AttachmentItem[]> {
+    const items: AttachmentItem[] = [];
+    for (const fsPath of filePaths.slice(0, 12)) {
+      if (!fsPath || !fs.existsSync(fsPath)) continue;
+      try {
+        const st = await fs.promises.stat(fsPath);
+        if (st.isDirectory()) {
+          const summary = await this.summarizeFolder(fsPath);
+          items.push({
+            type: "folder",
+            label: path.basename(fsPath) + "/",
+            pathOrUrl: fsPath,
+            content: summary,
+          });
+          continue;
+        }
+        if (st.size > MAX_UPLOAD_BYTES) {
+          this.view?.webview.postMessage({
+            type: "assistantError",
+            error: `${path.basename(fsPath)} melebihi batas maksimal 25 MB (${(st.size / (1024 * 1024)).toFixed(1)} MB).`,
+          });
+          continue;
+        }
+        const ext = path.extname(fsPath).toLowerCase();
+        const mimeType = MIME_MAP[ext];
+        if (mimeType) {
+          const buf = await fs.promises.readFile(fsPath);
+          items.push({
+            type: "file",
+            label: path.basename(fsPath),
+            pathOrUrl: fsPath,
+            mimeType,
+            base64Data: buf.toString("base64"),
+          });
+        } else {
+          const content = await this.safeReadFile(fsPath);
+          items.push({
+            type: "file",
+            label: path.basename(fsPath),
+            pathOrUrl: fsPath,
+            content,
+          });
+        }
+      } catch {
+        // Ignore unreadable item
+      }
+    }
+    return items;
+  }
+
   private async uploadLargeFile(
     apiKey: string,
     filePath: string,
     mimeType: string,
+    rawBuf?: Buffer,
   ): Promise<string | null> {
     try {
-      const buf = await fs.promises.readFile(filePath);
+      const buf = rawBuf || (await fs.promises.readFile(filePath));
+      if (buf.byteLength > MAX_UPLOAD_BYTES) return null;
       const res = await fetch(
         `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(apiKey)}`,
         {
@@ -1093,12 +1239,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             "X-Goog-Upload-Protocol": "raw",
             "Content-Type": mimeType,
           },
-          body: buf,
+          body: new Uint8Array(buf),
         },
       );
       if (!res.ok) return null;
-      const data = (await res.json()) as { file?: { uri?: string } };
-      return data.file?.uri || null;
+      const data = (await res.json()) as {
+        file?: { name?: string; uri?: string; state?: string };
+      };
+      const fileUri = data.file?.uri || null;
+      const fileName = data.file?.name;
+      let state = data.file?.state || "ACTIVE";
+      if (fileUri && fileName && state === "PROCESSING") {
+        for (let attempt = 0; attempt < 10; attempt++) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const pollRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/${fileName}?key=${encodeURIComponent(apiKey)}`,
+          );
+          if (!pollRes.ok) break;
+          const pollData = (await pollRes.json()) as { state?: string; file?: { state?: string } };
+          state = pollData.state || pollData.file?.state || state;
+          if (state === "ACTIVE") break;
+          if (state === "FAILED") return null;
+        }
+      }
+      return state === "ACTIVE" ? fileUri : null;
     } catch {
       return null;
     }

@@ -197,6 +197,9 @@ export interface SavedAttachmentRef {
   type: 'file' | 'folder' | 'url';
   label: string;
   pathOrUrl: string;
+  mimeType?: string;
+  content?: string;
+  previewUri?: string;
 }
 
 export interface ConversationMessage {
