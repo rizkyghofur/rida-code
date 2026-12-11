@@ -400,6 +400,51 @@ export class SettingsPanel {
     .preset-opt-title { font-size: 13px; font-weight: 500; color: var(--fg); }
     .preset-opt-desc { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
     .preset-opt-check { font-size: 13px; color: var(--fg); width: 16px; text-align: right; flex-shrink: 0; }
+    .btn-pill {
+      background: rgba(255,255,255,0.06);
+      border: 1px solid var(--border);
+      color: var(--fg);
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 12px;
+      font-family: inherit;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn-pill:hover { background: rgba(255,255,255,0.11); border-color: rgba(255,255,255,0.2); }
+    .perm-subpanel {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      background: rgba(255,255,255,0.025);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 14px;
+      margin: 2px 0 12px;
+    }
+    .perm-subpanel.visible { display: flex; }
+    .tool-perm-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 7px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.05);
+    }
+    .tool-perm-row:last-child { border-bottom: none; }
+    .tool-perm-name { font-size: 12px; font-weight: 500; color: var(--fg); }
+    .tool-perm-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .tool-perm-sub code { font-family: monospace; color: #9cdcfe; background: rgba(255,255,255,0.06); padding: 1px 4px; border-radius: 4px; }
+    .seg-btn[data-mode="Allow"].active { background: rgba(74, 222, 128, 0.15); color: #4ade80; }
+    .seg-btn[data-mode="Ask"].active { background: rgba(250, 204, 21, 0.16); color: #facc15; }
+    .seg-btn[data-mode="Deny"].active { background: rgba(248, 113, 113, 0.16); color: #f87171; }
+    .net-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .net-field { display: flex; flex-direction: column; gap: 5px; }
+    .net-field label { font-size: 11px; font-weight: 500; color: var(--muted); }
+    .net-field textarea { font-family: monospace; font-size: 11px; line-height: 1.45; resize: vertical; }
     .page { display: none; }
     .page.active { display: block; }
   </style>
@@ -474,30 +519,37 @@ export class SettingsPanel {
             <div style="font-weight:500;">Tool permissions <span class="badge" id="toolPermsBadge">6</span></div>
             <div style="color:var(--muted);font-size:12px;">Modify permissions for file, terminal, and MCP tools.</div>
           </div>
-          <button class="btn-ghost" id="btnToolPerms">Open</button>
+          <button type="button" class="btn-pill" id="btnToolPerms"><span>Open</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.7;transition:transform 0.15s;"><polyline points="6 9 12 15 18 9"/></svg></button>
         </div>
-        <div id="toolPermsBox" class="add-form" style="padding:8px 0 12px;border-bottom:1px solid var(--border);">
-          <div class="setting-row" style="padding:6px 0;"><span><code>read_file</code> — Read workspace/artifact files</span><select data-tool="read_file"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
-          <div class="setting-row" style="padding:6px 0;"><span><code>write_file</code> — Create or overwrite files</span><select data-tool="write_file"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
-          <div class="setting-row" style="padding:6px 0;"><span><code>edit_file</code> — Edit existing file content</span><select data-tool="edit_file"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
-          <div class="setting-row" style="padding:6px 0;"><span><code>run_command</code> — Execute shell/terminal commands</span><select data-tool="run_command"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
-          <div class="setting-row" style="padding:6px 0;"><span><code>browser_fetch</code> — Fetch external web URLs</span><select data-tool="browser_fetch"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
-          <div class="setting-row" style="padding:6px 0;border-bottom:none;"><span><code>call_mcp_tool</code> — Invoke external MCP servers</span><select data-tool="call_mcp_tool"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
+        <div id="toolPermsBox" class="perm-subpanel">
+          <div class="tool-perm-row"><div><div class="tool-perm-name">Read Files</div><div class="tool-perm-sub"><code>read_file</code> · Read workspace & artifact files</div></div><div class="seg-group" data-tool="read_file"><button type="button" class="seg-btn active" data-mode="Allow">Allow</button><button type="button" class="seg-btn" data-mode="Ask">Ask</button><button type="button" class="seg-btn" data-mode="Deny">Deny</button></div></div>
+          <div class="tool-perm-row"><div><div class="tool-perm-name">Write Files</div><div class="tool-perm-sub"><code>write_file</code> · Create or overwrite project files</div></div><div class="seg-group" data-tool="write_file"><button type="button" class="seg-btn active" data-mode="Allow">Allow</button><button type="button" class="seg-btn" data-mode="Ask">Ask</button><button type="button" class="seg-btn" data-mode="Deny">Deny</button></div></div>
+          <div class="tool-perm-row"><div><div class="tool-perm-name">Edit Files</div><div class="tool-perm-sub"><code>edit_file</code> · Apply targeted edits to files</div></div><div class="seg-group" data-tool="edit_file"><button type="button" class="seg-btn active" data-mode="Allow">Allow</button><button type="button" class="seg-btn" data-mode="Ask">Ask</button><button type="button" class="seg-btn" data-mode="Deny">Deny</button></div></div>
+          <div class="tool-perm-row"><div><div class="tool-perm-name">Terminal Commands</div><div class="tool-perm-sub"><code>run_command</code> · Execute shell commands</div></div><div class="seg-group" data-tool="run_command"><button type="button" class="seg-btn active" data-mode="Allow">Allow</button><button type="button" class="seg-btn" data-mode="Ask">Ask</button><button type="button" class="seg-btn" data-mode="Deny">Deny</button></div></div>
+          <div class="tool-perm-row"><div><div class="tool-perm-name">Browser Fetch</div><div class="tool-perm-sub"><code>browser_fetch</code> · Fetch external web URLs</div></div><div class="seg-group" data-tool="browser_fetch"><button type="button" class="seg-btn active" data-mode="Allow">Allow</button><button type="button" class="seg-btn" data-mode="Ask">Ask</button><button type="button" class="seg-btn" data-mode="Deny">Deny</button></div></div>
+          <div class="tool-perm-row"><div><div class="tool-perm-name">MCP Tools</div><div class="tool-perm-sub"><code>call_mcp_tool</code> · Invoke external MCP servers</div></div><div class="seg-group" data-tool="call_mcp_tool"><button type="button" class="seg-btn active" data-mode="Allow">Allow</button><button type="button" class="seg-btn" data-mode="Ask">Ask</button><button type="button" class="seg-btn" data-mode="Deny">Deny</button></div></div>
         </div>
-        <div class="setting-row">
+        <div class="setting-row" style="border-bottom:none;">
           <div>
             <div style="font-weight:500;">Network access rules <span class="badge" id="netRulesBadge">1</span></div>
             <div style="color:var(--muted);font-size:12px;">Configure allowed and denied URLs for reading.</div>
           </div>
-          <button class="btn-ghost" id="btnNetRules">Open</button>
+          <button type="button" class="btn-pill" id="btnNetRules"><span>Open</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.7;transition:transform 0.15s;"><polyline points="6 9 12 15 18 9"/></svg></button>
         </div>
-        <div id="netRulesBox" class="add-form" style="padding:8px 0 12px;">
-          <label style="font-size:11px;color:var(--muted);">Allowed domains / URL patterns (one per line, * = all)</label>
-          <textarea id="netAllowInput" rows="2" placeholder="*"></textarea>
-          <label style="font-size:11px;color:var(--muted);">Denied domains / URL patterns (one per line, overrides allowlist)</label>
-          <textarea id="netDenyInput" rows="2" placeholder="e.g. localhost, *.internal.corp"></textarea>
-          <div style="display:flex;justify-content:flex-end;">
-            <button class="btn" id="btnSaveNetRules">Save Network Rules</button>
+        <div id="netRulesBox" class="perm-subpanel">
+          <div class="net-grid">
+            <div class="net-field">
+              <label>Allowed domains (* = all, 1 per line)</label>
+              <textarea id="netAllowInput" rows="3" placeholder="*"></textarea>
+            </div>
+            <div class="net-field">
+              <label>Denied domains (overrides allowlist)</label>
+              <textarea id="netDenyInput" rows="3" placeholder="e.g. localhost, *.internal.corp"></textarea>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" class="btn-pill" id="btnCancelNetRules">Cancel</button>
+            <button type="button" class="btn" id="btnSaveNetRules">Save Rules</button>
           </div>
         </div>
       </div>
@@ -726,22 +778,36 @@ export class SettingsPanel {
     document.addEventListener('click', (e) => {
       if (!presetWrap.contains(e.target)) presetMenu.classList.remove('open');
     });
-    document.getElementById('btnToolPerms').onclick = () => {
-      const box = document.getElementById('toolPermsBox');
-      const open = box.classList.toggle('visible');
-      document.getElementById('btnToolPerms').textContent = open ? 'Close' : 'Open';
+    function setPillButtonState(btn, open) {
+      btn.querySelector('span').textContent = open ? 'Close' : 'Open';
+      const svg = btn.querySelector('svg');
+      if (svg) svg.style.transform = open ? 'rotate(180deg)' : 'rotate(0deg)';
+    }
+    const btnToolPerms = document.getElementById('btnToolPerms');
+    const btnNetRules = document.getElementById('btnNetRules');
+    btnToolPerms.onclick = () => {
+      const open = document.getElementById('toolPermsBox').classList.toggle('visible');
+      setPillButtonState(btnToolPerms, open);
     };
-    document.querySelectorAll('#toolPermsBox select[data-tool]').forEach((sel) => {
-      sel.onchange = () => {
-        const patchPerms = {};
-        patchPerms[sel.dataset.tool] = sel.value;
-        vscode.postMessage({ type: 'updateGeneral', patch: { toolPermissions: patchPerms } });
-      };
+    document.querySelectorAll('#toolPermsBox .seg-group[data-tool]').forEach((grp) => {
+      const toolName = grp.dataset.tool;
+      grp.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.onclick = () => {
+          grp.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          const patchPerms = {};
+          patchPerms[toolName] = btn.dataset.mode;
+          vscode.postMessage({ type: 'updateGeneral', patch: { toolPermissions: patchPerms } });
+        };
+      });
     });
-    document.getElementById('btnNetRules').onclick = () => {
-      const box = document.getElementById('netRulesBox');
-      const open = box.classList.toggle('visible');
-      document.getElementById('btnNetRules').textContent = open ? 'Close' : 'Open';
+    btnNetRules.onclick = () => {
+      const open = document.getElementById('netRulesBox').classList.toggle('visible');
+      setPillButtonState(btnNetRules, open);
+    };
+    document.getElementById('btnCancelNetRules').onclick = () => {
+      document.getElementById('netRulesBox').classList.remove('visible');
+      setPillButtonState(btnNetRules, false);
     };
     document.getElementById('btnSaveNetRules').onclick = () => {
       const allowList = document.getElementById('netAllowInput').value.split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
@@ -751,7 +817,7 @@ export class SettingsPanel {
         patch: { networkAllowedDomains: allowList.length ? allowList : ['*'], networkDeniedDomains: denyList }
       });
       document.getElementById('netRulesBox').classList.remove('visible');
-      document.getElementById('btnNetRules').textContent = 'Open';
+      setPillButtonState(btnNetRules, false);
     };
     document.getElementById('chkNotifyComplete').onchange = (e) => {
       vscode.postMessage({ type: 'updateNotifications', patch: { notifyOnComplete: e.target.checked } });
@@ -846,9 +912,12 @@ export class SettingsPanel {
           const perms = msg.general.toolPermissions || {};
           let allowCount = 0;
           let restrictedCount = 0;
-          document.querySelectorAll('#toolPermsBox select[data-tool]').forEach((sel) => {
-            if (perms[sel.dataset.tool]) sel.value = perms[sel.dataset.tool];
-            if (sel.value === 'Allow') allowCount++;
+          document.querySelectorAll('#toolPermsBox .seg-group[data-tool]').forEach((grp) => {
+            const mode = perms[grp.dataset.tool] || 'Allow';
+            grp.querySelectorAll('.seg-btn').forEach((b) => {
+              b.classList.toggle('active', b.dataset.mode === mode);
+            });
+            if (mode === 'Allow') allowCount++;
             else restrictedCount++;
           });
           document.getElementById('toolPermsBadge').textContent = restrictedCount > 0
