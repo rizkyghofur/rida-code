@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { execFile } from "child_process";
+import { ChildProcessWithoutNullStreams, execFile, spawn } from "child_process";
 import { promisify } from "util";
 
 const execFileAsync = promisify(execFile);
@@ -60,11 +60,23 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private currentConvTitle: string | null = null;
   private thinkingEffort: string = "Medium";
   private abortController?: AbortController;
+  private recProcess?: ChildProcessWithoutNullStreams;
+  private recFilePath?: string;
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
   public resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
+    webviewView.onDidDispose(() => {
+      if (this.recProcess) {
+        this.recProcess.kill();
+        this.recProcess = undefined;
+      }
+      if (this.recFilePath) {
+        fs.promises.unlink(this.recFilePath).catch(() => {});
+        this.recFilePath = undefined;
+      }
+    });
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: [
@@ -445,39 +457,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           }
           break;
         }
+        case "startSystemRecord": {
+          await this.startSystemRecording();
+          break;
+        }
+        case "stopSystemRecord": {
+          await this.stopSystemRecording();
+          break;
+        }
         case "transcribeAudio": {
-          const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
-          if (!apiKey) {
-            this.view?.webview.postMessage({ type: "assistantError", error: "Set Gemini API Key in Settings first." });
-            break;
-          }
-          const model = vscode.workspace.getConfiguration("ridaCode").get<string>("model", "gemini-2.5-flash");
-          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-          try {
-            const res = await fetch(endpoint, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                contents: [
-                  {
-                    role: "user",
-                    parts: [
-                      { inlineData: { mimeType: String(msg.mimeType || "audio/webm"), data: String(msg.base64Data || "") } },
-                      { text: "Transcribe this audio accurately. Return only the transcribed text." }
-                    ]
-                  }
-                ]
-              })
-            });
-            if (res.ok) {
-              const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-              const transcript = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join(" ").trim() || "";
-              this.view?.webview.postMessage({ type: "audioTranscribed", text: transcript });
-            }
-          } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : String(err);
-            this.view?.webview.postMessage({ type: "assistantError", error: `Audio transcription failed: ${message}` });
-          }
+          await this.transcribeAudioBase64(String(msg.base64Data || ""), String(msg.mimeType || "audio/wav"));
           break;
         }
         case "undoToPoint": {
@@ -681,6 +670,185 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         .map((e) => ({ filename: e.name, path: path.join(dir, e.name) }));
     } catch {
       return [];
+    }
+  }
+
+  private async transcribeAudioBase64(base64Data: string, mimeType: string): Promise<void> {
+    const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
+    if (!apiKey) {
+      this.view?.webview.postMessage({ type: "assistantError", error: "Set Gemini API Key in Settings first." });
+      return;
+    }
+    if (!base64Data) return;
+    const model = vscode.workspace.getConfiguration("ridaCode").get<string>("model", "gemini-2.5-flash");
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { inlineData: { mimeType, data: base64Data } },
+                { text: "Transcribe this audio accurately. Return only the transcribed text." }
+              ]
+            }
+          ]
+        })
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+        const transcript = data.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join(" ").trim() || "";
+        this.view?.webview.postMessage({ type: "audioTranscribed", text: transcript });
+      } else {
+        const rawErr = await res.text();
+        this.view?.webview.postMessage({
+          type: "assistantError",
+          error: `Audio transcription failed: ${this.extractFriendlyErrorMessage(rawErr)}`
+        });
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.view?.webview.postMessage({ type: "assistantError", error: `Audio transcription failed: ${message}` });
+    }
+  }
+
+  private async startSystemRecording(): Promise<void> {
+    if (this.recProcess) return;
+    const apiKey = await this.context.secrets.get("ridaCode.geminiApiKey");
+    if (!apiKey) {
+      this.view?.webview.postMessage({ type: "recordState", recording: false });
+      this.view?.webview.postMessage({ type: "assistantError", error: "Set Gemini API Key in Settings first." });
+      return;
+    }
+    const outPath = path.join(os.tmpdir(), `rida-voice-${Date.now()}.wav`);
+    this.recFilePath = outPath;
+
+    if (process.platform === "win32") {
+      const psScript = [
+        "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class WinAudioRec { [DllImport(\"winmm.dll\")] public static extern int waveInGetNumDevs(); [DllImport(\"winmm.dll\", CharSet=CharSet.Auto)] public static extern int mciSendString(string cmd, StringBuilder ret, int retLen, IntPtr cb); }'",
+        "if ([WinAudioRec]::waveInGetNumDevs() -le 0) { Write-Output 'ERR:NO_MIC'; exit 1 }",
+        "$sb = New-Object System.Text.StringBuilder 256",
+        "$rc = [WinAudioRec]::mciSendString('open new Type waveaudio Alias recsound', $sb, 256, [IntPtr]::Zero)",
+        "if ($rc -ne 0) { Write-Output ('ERR:OPEN_' + $rc); exit 1 }",
+        "[void][WinAudioRec]::mciSendString('set recsound time format ms bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2', $sb, 256, [IntPtr]::Zero)",
+        "$rc2 = [WinAudioRec]::mciSendString('record recsound', $sb, 256, [IntPtr]::Zero)",
+        "if ($rc2 -ne 0) { Write-Output ('ERR:REC_' + $rc2); [void][WinAudioRec]::mciSendString('close recsound', $sb, 256, [IntPtr]::Zero); exit 1 }",
+        "Write-Output 'RECORDING_STARTED'",
+        "[Console]::Out.Flush()",
+        "$null = [Console]::In.ReadLine()",
+        "$saveCmd = 'save recsound \"' + $env:RIDA_REC_OUT + '\"'",
+        "$rc3 = [WinAudioRec]::mciSendString($saveCmd, $sb, 256, [IntPtr]::Zero)",
+        "[void][WinAudioRec]::mciSendString('close recsound', $sb, 256, [IntPtr]::Zero)",
+        "if ($rc3 -ne 0) { Write-Output ('ERR:SAVE_' + $rc3); exit 1 }",
+        "Write-Output 'RECORDING_SAVED'"
+      ].join("\n");
+      const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+      const child = spawn("powershell.exe", ["-NoProfile", "-STA", "-EncodedCommand", encoded], {
+        env: { ...process.env, RIDA_REC_OUT: outPath },
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+      this.recProcess = child;
+      let started = false;
+      let errBuf = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        if (text.includes("RECORDING_STARTED") && !started) {
+          started = true;
+          this.view?.webview.postMessage({ type: "recordState", recording: true });
+        } else if (text.includes("ERR:")) {
+          errBuf += text.trim();
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        errBuf += chunk.toString("utf8");
+      });
+      child.on("close", () => {
+        if (this.recProcess === child) {
+          this.recProcess = undefined;
+          if (!started) {
+            this.view?.webview.postMessage({ type: "recordState", recording: false });
+            const msg = errBuf.includes("ERR:NO_MIC")
+              ? "No system microphone device detected."
+              : `System audio recording failed${errBuf ? `: ${errBuf.slice(0, 140)}` : "."}`;
+            this.view?.webview.postMessage({ type: "assistantError", error: msg });
+            fs.promises.unlink(outPath).catch(() => {});
+            this.recFilePath = undefined;
+          }
+        }
+      });
+      return;
+    }
+
+    const cmd = process.platform === "darwin" ? "rec" : "arecord";
+    const args = process.platform === "darwin"
+      ? ["-q", "-r", "16000", "-c", "1", outPath]
+      : ["-q", "-f", "S16_LE", "-r", "16000", "-c", "1", outPath];
+    const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"] });
+    this.recProcess = child;
+    this.view?.webview.postMessage({ type: "recordState", recording: true });
+    child.on("error", () => {
+      if (this.recProcess === child) this.recProcess = undefined;
+      this.view?.webview.postMessage({ type: "recordState", recording: false });
+      this.view?.webview.postMessage({
+        type: "assistantError",
+        error: `System recorder "${cmd}" not found. Install sox/alsa-utils to use voice input.`
+      });
+    });
+  }
+
+  private async stopSystemRecording(): Promise<void> {
+    const child = this.recProcess;
+    const wavPath = this.recFilePath;
+    if (!child || !wavPath) {
+      this.view?.webview.postMessage({ type: "recordState", recording: false });
+      return;
+    }
+    this.recProcess = undefined;
+    this.recFilePath = undefined;
+    this.view?.webview.postMessage({ type: "recordState", recording: false });
+
+    await new Promise<void>((resolve) => {
+      let finished = false;
+      const done = () => {
+        if (!finished) {
+          finished = true;
+          resolve();
+        }
+      };
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch { /* ignore */ }
+        done();
+      }, 4000);
+      child.once("close", () => {
+        clearTimeout(timer);
+        done();
+      });
+      if (process.platform === "win32") {
+        try {
+          child.stdin.write("STOP\n");
+          child.stdin.end();
+        } catch {
+          try { child.kill(); } catch { /* ignore */ }
+        }
+      } else {
+        try { child.kill("SIGINT"); } catch { /* ignore */ }
+      }
+    });
+
+    try {
+      if (fs.existsSync(wavPath)) {
+        const buf = await fs.promises.readFile(wavPath);
+        await fs.promises.unlink(wavPath).catch(() => {});
+        if (buf.byteLength > 44) {
+          await this.transcribeAudioBase64(buf.toString("base64"), "audio/wav");
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.view?.webview.postMessage({ type: "assistantError", error: `Failed to read recorded audio: ${msg}` });
     }
   }
 
