@@ -360,6 +360,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           const builtins = [
             { label: "browser", kind: "tool", value: "browser" },
             { label: "terminal", kind: "tool", value: "terminal" },
+            { label: "problems", kind: "tool", value: "problems" },
           ].filter((b) => b.label.includes(query));
 
           this.view?.webview.postMessage({
@@ -452,6 +453,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               await vscode.window.showTextDocument(doc, {
                 selection: new vscode.Range(startLine, 0, endLine, 0)
               });
+            } else if (/\.(docx|xlsx|pptx)$/i.test(filePath)) {
+              const opened = await vscode.env.openExternal(uri);
+              if (!opened) {
+                await vscode.commands.executeCommand("vscode.open", uri);
+              }
             } else {
               await vscode.commands.executeCommand("vscode.open", uri);
             }
@@ -841,9 +847,29 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     const ctxBlocks: string[] = [];
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
     const mentionMatches = text.match(/@([\w./\\-]+)/g) || [];
+    let includedProblems = false;
     for (const token of mentionMatches.slice(0, 5)) {
       const rel = token.slice(1);
       if (rel === "browser" || rel === "terminal") continue;
+      if (rel === "problems" && !includedProblems) {
+        includedProblems = true;
+        const allDiags = vscode.languages.getDiagnostics();
+        const problemLines: string[] = [];
+        for (const [diagUri, entries] of allDiags) {
+          if (diagUri.scheme !== "file") continue;
+          const relDiag = path.relative(root, diagUri.fsPath).replace(/\\/g, "/");
+          for (const d of entries) {
+            if (d.severity <= vscode.DiagnosticSeverity.Warning) {
+              const sev = d.severity === vscode.DiagnosticSeverity.Error ? "ERROR" : "WARN";
+              problemLines.push(`[${sev}] ${relDiag}:${d.range.start.line + 1}: ${d.message}`);
+              if (problemLines.length >= 25) break;
+            }
+          }
+          if (problemLines.length >= 25) break;
+        }
+        ctxBlocks.push(`[Workspace Problems]\n${problemLines.length ? problemLines.join("\n") : "(No errors or warnings)"}`);
+        continue;
+      }
       const abs = path.isAbsolute(rel) ? rel : path.resolve(root, rel);
       if (fs.existsSync(abs)) {
         const st = fs.statSync(abs);
@@ -1068,6 +1094,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                 type: "detail",
                 title: `Listed conversation artifacts (${arts.length} items)`,
                 detail: arts.map((a) => a.filename).join("\n") || "(empty)"
+              });
+            } else if (name === "generate_office" && res.success) {
+              const op = String(res.path || "");
+              const fn = String(res.filename || path.basename(op));
+              const fmt = String(res.format || "docx").toUpperCase();
+              turnSteps.push({
+                type: "detail",
+                filePath: op,
+                title: `Generated ${fmt}: ${fn}`,
+                detail: `Saved to: ${op}`,
+                artifact: {
+                  filename: fn,
+                  path: op,
+                  title: String(res.title || fn),
+                  summary: String(res.summary || ""),
+                  format: fmt,
+                  isOffice: true,
+                },
               });
             } else if (name === "generate_pdf" && res.success) {
               const pp = String(res.path || "");
