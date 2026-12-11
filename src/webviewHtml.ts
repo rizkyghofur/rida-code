@@ -388,6 +388,116 @@ export function getWebviewHtml(
       font-size: 11px;
       font-weight: 500;
     }
+    #tasksBar {
+      position: relative;
+      display: none;
+      align-items: center;
+      padding: 2px 14px 4px;
+    }
+    #tasksBar.visible { display: flex; }
+    .tasks-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-family: inherit;
+    }
+    .tasks-trigger:hover { background: var(--hover); color: var(--fg); }
+    .task-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #38bdf8;
+      box-shadow: 0 0 6px rgba(56, 189, 248, 0.7);
+      animation: taskPulse 1.4s ease-in-out infinite;
+    }
+    @keyframes taskPulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+    #bgTasksPopover {
+      position: absolute;
+      bottom: calc(100% + 4px);
+      left: 12px;
+      min-width: 260px;
+      max-width: calc(100% - 24px);
+      background: var(--popover-bg, #222224);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.48);
+      padding: 8px;
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      z-index: 45;
+    }
+    #bgTasksPopover.visible { display: flex; }
+    .bg-tasks-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .bg-task-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--fg);
+    }
+    .bg-task-row:hover { background: var(--hover); }
+    .bg-task-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+    .bg-task-icon {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .bg-task-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .bg-task-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-weight: 500;
+    }
+    .bg-task-meta {
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .bg-task-stop {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 2px 6px;
+      font-size: 10px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .bg-task-stop:hover { color: #f87171; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.08); }
     .msg.error {
       background: transparent;
       border: none;
@@ -948,6 +1058,17 @@ export function getWebviewHtml(
     </div>
   </div>
 
+  <div id="tasksBar">
+    <div id="bgTasksPopover">
+      <div class="bg-tasks-head">
+        <span>Background Tasks</span>
+        <span id="bgTasksSub" style="font-size:11px;color:var(--muted);font-weight:400;"></span>
+      </div>
+      <div id="bgTasksList"></div>
+    </div>
+    <button class="tasks-trigger" id="btnTasksToggle" type="button"></button>
+  </div>
+
   <div id="snippetHoverBox"></div>
   <div id="mediaLightbox">
     <div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -1193,6 +1314,7 @@ export function getWebviewHtml(
       modelPopover.classList.remove('visible');
       thinkingPopover.classList.remove('visible');
       mentionsPopup.classList.remove('visible');
+      bgTasksPopover.classList.remove('visible');
     }
 
     function autoResize() {
@@ -2569,15 +2691,156 @@ export function getWebviewHtml(
     const spTitle = document.getElementById('spTitle');
     const btnSpOverview = document.getElementById('btnSpOverview');
     const spSearchInput = document.getElementById('spSearchInput');
+    const tasksBar = document.getElementById('tasksBar');
+    const bgTasksPopover = document.getElementById('bgTasksPopover');
+    const bgTasksList = document.getElementById('bgTasksList');
+    const bgTasksSub = document.getElementById('bgTasksSub');
+    const btnTasksToggle = document.getElementById('btnTasksToggle');
     let spSubagents = [];
     let spTasks = [];
     let spArtifacts = [];
     let activeSubagentId = '';
+    let activeTaskDetailId = '';
+    let taskTickTimer = null;
+
+    function formatTaskElapsed(t) {
+      const end = t.status === 'running' ? Date.now() : (t.finishedAt || Date.now());
+      const sec = Math.max(0, Math.floor((end - (t.startedAt || end)) / 1000));
+      if (sec < 60) return sec + 's';
+      const min = Math.floor(sec / 60);
+      return min + 'm ' + (sec % 60) + 's';
+    }
+
+    function stopTaskTickerIfIdle() {
+      const hasRunning = spTasks.some((t) => t.status === 'running');
+      if (!hasRunning && taskTickTimer) {
+        clearInterval(taskTickTimer);
+        taskTickTimer = null;
+      } else if (hasRunning && !taskTickTimer) {
+        taskTickTimer = setInterval(() => {
+          if (bgTasksPopover.classList.contains('visible')) renderTasksBar();
+          if (activeTaskDetailId && spDetail.style.display === 'flex') openTaskDetail(activeTaskDetailId);
+        }, 1000);
+      }
+    }
+
+    function renderTasksBar() {
+      const running = spTasks.filter((t) => t.status === 'running');
+      stopTaskTickerIfIdle();
+      if (running.length === 0) {
+        tasksBar.classList.remove('visible');
+        bgTasksPopover.classList.remove('visible');
+        bgTasksList.innerHTML = '';
+        return;
+      }
+      tasksBar.classList.add('visible');
+      btnTasksToggle.innerHTML =
+        '<span class="task-dot"></span><span>' + running.length + (running.length === 1 ? ' task running' : ' tasks running') + '</span>';
+      bgTasksSub.textContent = running.length + ' running';
+      bgTasksList.innerHTML = '';
+      running.forEach((t) => {
+        const row = document.createElement('div');
+        row.className = 'bg-task-row';
+        row.title = (t.label || '') + (t.command ? '\\n$ ' + t.command : '');
+        const main = document.createElement('div');
+        main.className = 'bg-task-main';
+        const icon = document.createElement('span');
+        icon.className = 'bg-task-icon';
+        icon.textContent = t.kind === 'subagent' ? '✦' : '>_';
+        const textWrap = document.createElement('div');
+        textWrap.className = 'bg-task-text';
+        const lbl = document.createElement('div');
+        lbl.className = 'bg-task-label';
+        lbl.textContent = t.label || t.command || 'Running task';
+        const meta = document.createElement('div');
+        meta.className = 'bg-task-meta';
+        meta.textContent = (t.command && t.label !== t.command ? t.command + ' · ' : '') + formatTaskElapsed(t);
+        textWrap.appendChild(lbl);
+        textWrap.appendChild(meta);
+        main.appendChild(icon);
+        main.appendChild(textWrap);
+        const stopBtn = document.createElement('button');
+        stopBtn.className = 'bg-task-stop';
+        stopBtn.textContent = 'Stop';
+        stopBtn.onclick = (e) => {
+          e.stopPropagation();
+          vscode.postMessage({ type: 'stopTask', taskId: t.id });
+        };
+        row.appendChild(main);
+        row.appendChild(stopBtn);
+        row.onclick = () => {
+          bgTasksPopover.classList.remove('visible');
+          rightSidePanel.classList.add('visible');
+          renderRightPanel();
+          openTaskDetail(t.id);
+        };
+        bgTasksList.appendChild(row);
+      });
+    }
+
+    btnTasksToggle.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = !bgTasksPopover.classList.contains('visible');
+      closePopovers();
+      if (willOpen) {
+        bgTasksPopover.classList.add('visible');
+        renderTasksBar();
+      }
+    };
+
+    function openTaskDetail(id) {
+      const t = spTasks.find((x) => x.id === id);
+      if (!t) return;
+      activeSubagentId = '';
+      activeTaskDetailId = id;
+      spTitle.textContent = t.label || t.command || 'Background Task';
+      btnSpOverview.style.display = 'inline-block';
+      spOverview.style.display = 'none';
+      spDetail.style.display = 'flex';
+      spDetailMessages.innerHTML = '';
+
+      const statusRow = document.createElement('div');
+      statusRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted);padding-bottom:4px;';
+      const badgeText = (t.status === 'running' ? '● Running' : t.status === 'completed' ? '✓ Completed' : t.status === 'stopped' ? '✕ Stopped' : '✕ Failed') + ' · ' + formatTaskElapsed(t);
+      const stSpan = document.createElement('span');
+      stSpan.textContent = badgeText;
+      statusRow.appendChild(stSpan);
+      if (t.status === 'running') {
+        const sBtn = document.createElement('button');
+        sBtn.className = 'bg-task-stop';
+        sBtn.textContent = 'Stop';
+        sBtn.onclick = () => vscode.postMessage({ type: 'stopTask', taskId: t.id });
+        statusRow.appendChild(sBtn);
+      }
+      spDetailMessages.appendChild(statusRow);
+
+      const pre = document.createElement('pre');
+      pre.style.cssText = 'background:#111;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11px;white-space:pre-wrap;word-break:break-word;margin:0;';
+      const cmdLine = t.command ? (t.kind === 'subagent' ? 'Prompt: ' + t.command : '$ ' + t.command) : '';
+      const outPart = [cmdLine, t.stdout || '', t.stderr || ''].filter(Boolean).join('\\n\\n');
+      pre.textContent = outPart || '(waiting for output...)';
+      spDetailMessages.appendChild(pre);
+    }
+
+    function upsertBackgroundTask(task) {
+      if (!task || !task.id) return;
+      const idx = spTasks.findIndex((t) => t.id === task.id);
+      if (idx >= 0) {
+        spTasks[idx] = { ...spTasks[idx], ...task };
+      } else {
+        spTasks.unshift(task);
+      }
+      renderTasksBar();
+      if (rightSidePanel.classList.contains('visible')) renderRightPanel();
+      if (activeTaskDetailId === task.id && spDetail.style.display === 'flex') {
+        openTaskDetail(task.id);
+      }
+    }
 
     function renderRightPanel() {
       const q = (spSearchInput.value || '').toLowerCase();
       const subF = spSubagents.filter((s) => !q || s.role.toLowerCase().includes(q));
-      const taskF = spTasks.filter((t) => !q || t.command.toLowerCase().includes(q));
+      const taskF = spTasks.filter((t) => !q || (t.label || '').toLowerCase().includes(q) || (t.command || '').toLowerCase().includes(q));
       const artF = spArtifacts.filter((a) => !q || a.filename.toLowerCase().includes(q));
       document.getElementById('spSubCount').textContent = String(subF.length);
       document.getElementById('spTaskCount').textContent = String(taskF.length);
@@ -2598,18 +2861,23 @@ export function getWebviewHtml(
       taskF.forEach((t) => {
         const row = document.createElement('div');
         row.className = 'sp-row';
-        row.textContent = '>_ ' + t.command;
-        row.onclick = () => {
-          spTitle.textContent = t.command;
-          btnSpOverview.style.display = 'inline-block';
-          spOverview.style.display = 'none';
-          spDetail.style.display = 'flex';
-          spDetailMessages.innerHTML = '';
-          const pre = document.createElement('pre');
-          pre.style.cssText = 'background:#111;border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:11px;white-space:pre-wrap;';
-          pre.textContent = '$ ' + t.command + '\\n' + (t.stdout || '') + (t.stderr ? '\\n' + t.stderr : '');
-          spDetailMessages.appendChild(pre);
-        };
+        row.style.justifyContent = 'space-between';
+        const left = document.createElement('span');
+        left.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        const prefix = t.status === 'running' ? '● ' : t.status === 'completed' ? '✓ ' : '✕ ';
+        left.textContent = prefix + (t.kind === 'subagent' ? '✦ ' : '>_ ') + (t.label || t.command || 'Task');
+        row.appendChild(left);
+        if (t.status === 'running') {
+          const stopBtn = document.createElement('button');
+          stopBtn.className = 'bg-task-stop';
+          stopBtn.textContent = 'Stop';
+          stopBtn.onclick = (e) => {
+            e.stopPropagation();
+            vscode.postMessage({ type: 'stopTask', taskId: t.id });
+          };
+          row.appendChild(stopBtn);
+        }
+        row.onclick = () => openTaskDetail(t.id);
         taskList.appendChild(row);
       });
 
@@ -2628,6 +2896,7 @@ export function getWebviewHtml(
     function openSubagentDetail(id) {
       const sub = spSubagents.find((s) => s.id === id);
       if (!sub) return;
+      activeTaskDetailId = '';
       activeSubagentId = id;
       spTitle.textContent = sub.role;
       btnSpOverview.style.display = 'inline-block';
@@ -2649,6 +2918,8 @@ export function getWebviewHtml(
     };
     document.getElementById('btnCloseRightPanel').onclick = () => rightSidePanel.classList.remove('visible');
     btnSpOverview.onclick = () => {
+      activeTaskDetailId = '';
+      activeSubagentId = '';
       spTitle.textContent = 'Side Panel';
       btnSpOverview.style.display = 'none';
       spDetail.style.display = 'none';
@@ -2688,6 +2959,9 @@ export function getWebviewHtml(
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#moreMenu') && !e.target.closest('#btnSettings')) {
         moreMenu.classList.remove('visible');
+      }
+      if (!e.target.closest('#tasksBar')) {
+        bgTasksPopover.classList.remove('visible');
       }
     });
     moreMenu.querySelectorAll('.popover-item').forEach((item) => {
@@ -2880,13 +3154,19 @@ export function getWebviewHtml(
           }
           break;
         }
+        case 'taskUpdate':
+          upsertBackgroundTask(msg.task);
+          break;
         case 'toolResult':
           if (msg.name === 'run_command' && msg.result) {
-            spTasks.unshift({ command: lastCommandText, stdout: msg.result.stdout || '', stderr: msg.result.stderr || '' });
+            if (!msg.result.taskId) {
+              spTasks.unshift({ id: 'task-' + Date.now(), kind: 'command', label: lastCommandText, command: lastCommandText, status: 'completed', stdout: msg.result.stdout || '', stderr: msg.result.stderr || '', startedAt: Date.now(), finishedAt: Date.now() });
+              renderTasksBar();
+            }
             appendLiveStep({
               type: 'command',
               command: lastCommandText,
-              stdout: msg.result.stdout || '',
+              stdout: msg.result.stdout || (msg.result.isBackground ? String(msg.result.message || 'Running in background...') : ''),
               stderr: msg.result.stderr || ''
             });
           } else if (msg.name === 'list_dir' && msg.result) {
@@ -3147,8 +3427,10 @@ export function getWebviewHtml(
           userMsgCounter = 0;
           spSubagents = [];
           spTasks = [];
+          activeTaskDetailId = '';
           spArtifacts = Array.isArray(msg.artifacts) ? msg.artifacts : [];
           pendingChanges = [];
+          renderTasksBar();
           renderChangesBar();
           renderRightPanel();
           renderConversationMessages(msg.messages || []);
@@ -3159,8 +3441,10 @@ export function getWebviewHtml(
           userMsgCounter = 0;
           spSubagents = [];
           spTasks = [];
+          activeTaskDetailId = '';
           spArtifacts = [];
           pendingChanges = [];
+          renderTasksBar();
           renderChangesBar();
           renderRightPanel();
           if (welcomeScreen) {
