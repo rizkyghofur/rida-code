@@ -20,6 +20,9 @@ function describeToolAction(name: string, args: Record<string, unknown>): string
   if (name === 'write_file' || name === 'edit_file' || name === 'read_file') {
     return `${name}: ${String(args.path || '')}`;
   }
+  if (name === 'generate_image' || name === 'generate_pdf') {
+    return `${name}: ${String(args.outputPath || args.filename || '')}`;
+  }
   if (name === 'browser_fetch') {
     return `Fetch URL: ${String(args.url || '')}`;
   }
@@ -31,22 +34,108 @@ function describeToolAction(name: string, args: Record<string, unknown>): string
 
 function resolveToolMode(
   name: string,
+  args: Record<string, unknown>,
   permissionPreset: 'Turbo' | 'Balanced' | 'Strict',
   policy?: AgentPolicy
 ): 'Allow' | 'Ask' | 'Deny' {
+  const effectiveName =
+    (name === 'generate_image' || name === 'generate_pdf') &&
+    typeof args.outputPath === 'string' &&
+    args.outputPath.trim().length > 0
+      ? 'write_file'
+      : name;
   const perms = policy?.toolPermissions as Partial<Record<keyof ToolPermissions, 'Allow' | 'Ask' | 'Deny'>> | undefined;
-  const custom = perms?.[name as keyof ToolPermissions];
+  const custom = perms?.[effectiveName as keyof ToolPermissions];
   if (custom === 'Allow' || custom === 'Ask' || custom === 'Deny') {
     return custom;
   }
   if (
     (permissionPreset === 'Strict' &&
-      (name === 'write_file' || name === 'edit_file' || name === 'run_command' || name === 'call_mcp_tool')) ||
-    (permissionPreset === 'Balanced' && name === 'run_command')
+      (effectiveName === 'write_file' || effectiveName === 'edit_file' || effectiveName === 'run_command' || effectiveName === 'call_mcp_tool')) ||
+    (permissionPreset === 'Balanced' && effectiveName === 'run_command')
   ) {
     return 'Ask';
   }
   return 'Allow';
+}
+
+function buildSimplePdf(title: string, bodyText: string): Buffer {
+  const esc = (s: string) =>
+    s.replace(/[^\x20-\x7E]/g, ' ').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  const styledLines: Array<{ text: string; bold: boolean; size: number }> = [];
+  if (title.trim()) {
+    styledLines.push({ text: title.trim(), bold: true, size: 15 });
+    styledLines.push({ text: '', bold: false, size: 10 });
+  }
+  for (const rawLine of bodyText.split(/\r?\n/)) {
+    const headingMatch = rawLine.match(/^(#{1,3})\s+(.*)$/);
+    const bold = Boolean(headingMatch);
+    const size = headingMatch ? (headingMatch[1].length === 1 ? 13 : 11.5) : 10;
+    const clean = (headingMatch ? headingMatch[2] : rawLine).replace(/[`*_]/g, '').trimEnd();
+    if (!clean) {
+      styledLines.push({ text: '', bold: false, size: 10 });
+      continue;
+    }
+    const maxChars = bold ? 72 : 88;
+    for (let i = 0; i < clean.length; i += maxChars) {
+      styledLines.push({ text: clean.slice(i, i + maxChars), bold, size });
+    }
+  }
+  const perPage = 46;
+  const pages: Array<typeof styledLines> = [];
+  for (let i = 0; i < Math.max(1, styledLines.length); i += perPage) {
+    pages.push(styledLines.slice(i, i + perPage));
+  }
+
+  const objects: string[] = [];
+  const pageKids: string[] = [];
+  objects.push(''); // placeholder 1: Catalog
+  objects.push(''); // placeholder 2: Pages
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
+
+  pages.forEach((pageLines, idx) => {
+    const pageNum = 5 + idx * 2;
+    const contentNum = pageNum + 1;
+    pageKids.push(`${pageNum} 0 R`);
+    const cmds = ['BT'];
+    let y = 785;
+    for (const ln of pageLines) {
+      if (ln.text) {
+        cmds.push(`/${ln.bold ? 'F2' : 'F1'} ${ln.size} Tf`);
+        cmds.push(`1 0 0 1 50 ${y} Tm`);
+        cmds.push(`(${esc(ln.text)}) Tj`);
+      }
+      y -= ln.bold ? 16 : 14;
+    }
+    cmds.push('ET');
+    const stream = cmds.join('\n');
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNum} 0 R >>`
+    );
+    objects.push(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
+  });
+
+  objects[0] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objects[1] = `<< /Type /Pages /Kids [${pageKids.join(' ')}] /Count ${pageKids.length} >>`;
+
+  const chunks: string[] = ['%PDF-1.4\n'];
+  const offsets: number[] = [0];
+  let bytePos = Buffer.byteLength(chunks[0], 'latin1');
+  objects.forEach((body, idx) => {
+    offsets.push(bytePos);
+    const entry = `${idx + 1} 0 obj\n${body}\nendobj\n`;
+    chunks.push(entry);
+    bytePos += Buffer.byteLength(entry, 'latin1');
+  });
+
+  const xrefOffset = bytePos;
+  chunks.push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
+  for (let i = 1; i <= objects.length; i++) {
+    chunks.push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  }
+  chunks.push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  return Buffer.from(chunks.join(''), 'latin1');
 }
 
 function matchesDomainPattern(urlStr: string, pattern: string): boolean {
@@ -83,11 +172,13 @@ export const GEMINI_TOOLS = [
     functionDeclarations: [
       {
         name: 'read_file',
-        description: 'Read the contents of a file in the workspace.',
+        description: 'Read the contents of a file in the workspace or conversation artifacts. Supports optional 1-based startLine/endLine for large files.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            path: { type: 'STRING', description: 'Relative or absolute path to the file.' }
+            path: { type: 'STRING', description: 'Relative or absolute path to the file.' },
+            startLine: { type: 'INTEGER', description: 'Optional 1-based start line number.' },
+            endLine: { type: 'INTEGER', description: 'Optional 1-based inclusive end line number.' }
           },
           required: ['path']
         }
@@ -175,6 +266,20 @@ export const GEMINI_TOOLS = [
         }
       },
       {
+        name: 'generate_pdf',
+        description: 'Generate a formatted PDF document and save it to conversation artifact storage (or workspace outputPath if requested).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            filename: { type: 'STRING', description: 'PDF filename (e.g. report.pdf).' },
+            title: { type: 'STRING', description: 'Document title shown at top of PDF and on the Artifact card.' },
+            content: { type: 'STRING', description: 'Markdown or plain text body content for the PDF.' },
+            outputPath: { type: 'STRING', description: 'Optional relative path in workspace. Omit to store in conversation artifacts.' }
+          },
+          required: ['content']
+        }
+      },
+      {
         name: 'call_mcp_tool',
         description: 'Invoke a tool on a configured external MCP server (stdio or HTTP/SSE) from mcp_config.json.',
         parameters: {
@@ -258,7 +363,7 @@ export async function executeTool(
     throw abortErr;
   }
 
-  const mode = resolveToolMode(name, permissionPreset, policy);
+  const mode = resolveToolMode(name, args, permissionPreset, policy);
   if (mode === 'Deny') {
     return { success: false, error: `Tool "${name}" is denied by Tool Permissions settings.` };
   }
@@ -279,24 +384,38 @@ export async function executeTool(
       case 'read_file': {
         const filePath = resolveReadablePath(String(args.path || ''), artifactDir);
         const content = await fs.promises.readFile(filePath, 'utf8');
+        const allLines = content.split(/\r?\n/);
+        if (args.startLine !== undefined || args.endLine !== undefined) {
+          const s = Math.max(1, Number(args.startLine || 1));
+          const e = Math.min(allLines.length, Number(args.endLine || s + 299));
+          const sliceText = allLines
+            .slice(s - 1, e)
+            .map((ln, i) => `${s + i}: ${ln}`)
+            .join('\n')
+            .slice(0, 30000);
+          return { path: filePath, startLine: s, endLine: e, totalLines: allLines.length, content: sliceText };
+        }
         const truncated = content.length > 30000 ? content.slice(0, 30000) + '\n...[truncated]' : content;
-        return { path: filePath, content: truncated };
+        return { path: filePath, totalLines: allLines.length, content: truncated };
       }
 
       case 'write_file': {
         const filePath = resolveWorkspacePath(String(args.path || ''));
         const newContent = String(args.content ?? '');
+        const existedBefore = fs.existsSync(filePath);
         let prevContent = '';
-        try {
-          prevContent = await fs.promises.readFile(filePath, 'utf8');
-        } catch {
-          prevContent = '';
+        if (existedBefore) {
+          try {
+            prevContent = await fs.promises.readFile(filePath, 'utf8');
+          } catch {
+            prevContent = '';
+          }
         }
         await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
         await fs.promises.writeFile(filePath, newContent, 'utf8');
         const added = newContent ? newContent.split('\n').length : 0;
         const removed = prevContent ? prevContent.split('\n').length : 0;
-        return { success: true, path: filePath, added, removed, beforeContent: prevContent, afterContent: newContent };
+        return { success: true, path: filePath, existedBefore, added, removed, beforeContent: prevContent, afterContent: newContent };
       }
 
       case 'edit_file': {
@@ -498,6 +617,29 @@ export async function executeTool(
           success: true,
           path: outPath,
           imageDataUrl: `data:${imgPart.inlineData.mimeType};base64,${imgPart.inlineData.data}`
+        };
+      }
+
+      case 'generate_pdf': {
+        const customOut = typeof args.outputPath === 'string' ? args.outputPath.trim() : '';
+        const rawName = path.basename(String(args.filename || customOut || `report_${Date.now()}.pdf`));
+        const safeName = rawName.toLowerCase().endsWith('.pdf') ? rawName : `${rawName}.pdf`;
+        const outPath = !customOut && artifactDir
+          ? path.join(artifactDir, safeName)
+          : resolveWorkspacePath(customOut || safeName);
+        const title = String(args.title || safeName.replace(/\.pdf$/i, '')).trim();
+        const bodyContent = String(args.content || '');
+        const pdfBuf = buildSimplePdf(title, bodyContent);
+        await fs.promises.mkdir(path.dirname(outPath), { recursive: true });
+        await fs.promises.writeFile(outPath, pdfBuf);
+        const plain = bodyContent.replace(/[#`*_>]/g, '').replace(/\s+/g, ' ').trim();
+        return {
+          success: true,
+          path: outPath,
+          filename: path.basename(outPath),
+          title,
+          summary: plain.length > 160 ? plain.slice(0, 157) + '...' : plain,
+          isPdf: true
         };
       }
 
