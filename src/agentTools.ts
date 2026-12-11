@@ -4,8 +4,74 @@ import * as path from 'path';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { callMcpToolStdio } from './mcpClient';
+import { GeneralSettings, BrowserSettings, ToolPermissions } from './settingsStore';
 
 const execAsync = promisify(exec);
+
+export type AgentPolicy = Pick<GeneralSettings, 'toolPermissions' | 'networkAllowedDomains' | 'networkDeniedDomains'> & {
+  browserJsExecutionPolicy?: BrowserSettings['jsExecutionPolicy'];
+  browserActuationRules?: string;
+};
+
+function describeToolAction(name: string, args: Record<string, unknown>): string {
+  if (name === 'run_command') {
+    return `Run command: ${String(args.command || '').slice(0, 140)}`;
+  }
+  if (name === 'write_file' || name === 'edit_file' || name === 'read_file') {
+    return `${name}: ${String(args.path || '')}`;
+  }
+  if (name === 'browser_fetch') {
+    return `Fetch URL: ${String(args.url || '')}`;
+  }
+  if (name === 'call_mcp_tool') {
+    return `MCP tool: ${String(args.serverName || '')}.${String(args.toolName || '')}`;
+  }
+  return `Allow ${name}?`;
+}
+
+function resolveToolMode(
+  name: string,
+  permissionPreset: 'Turbo' | 'Balanced' | 'Strict',
+  policy?: AgentPolicy
+): 'Allow' | 'Ask' | 'Deny' {
+  const perms = policy?.toolPermissions as Partial<Record<keyof ToolPermissions, 'Allow' | 'Ask' | 'Deny'>> | undefined;
+  const custom = perms?.[name as keyof ToolPermissions];
+  if (custom === 'Allow' || custom === 'Ask' || custom === 'Deny') {
+    return custom;
+  }
+  if (
+    (permissionPreset === 'Strict' &&
+      (name === 'write_file' || name === 'edit_file' || name === 'run_command' || name === 'call_mcp_tool')) ||
+    (permissionPreset === 'Balanced' && name === 'run_command')
+  ) {
+    return 'Ask';
+  }
+  return 'Allow';
+}
+
+function matchesDomainPattern(urlStr: string, pattern: string): boolean {
+  const p = pattern.trim().toLowerCase();
+  if (!p) return false;
+  if (p === '*') return true;
+  const urlLower = urlStr.toLowerCase();
+  let host = urlLower;
+  try {
+    host = new URL(urlStr).hostname.toLowerCase();
+  } catch {
+    // Keep raw urlLower fallback
+  }
+  if (p.startsWith('*.')) {
+    const suffix = p.slice(2);
+    return host === suffix || host.endsWith('.' + suffix);
+  }
+  if (p.includes('://')) {
+    return urlLower.startsWith(p);
+  }
+  if (p.includes('/')) {
+    return urlLower.includes(p);
+  }
+  return host === p || host.endsWith('.' + p);
+}
 
 export interface ToolResult {
   name: string;
@@ -181,16 +247,24 @@ export async function executeTool(
   args: Record<string, unknown>,
   permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo',
   apiKey?: string,
-  artifactDir?: string
+  artifactDir?: string,
+  policy?: AgentPolicy,
+  signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
+  if (signal?.aborted) {
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
 
-  if (
-    (permissionPreset === 'Strict' && (name === 'write_file' || name === 'edit_file' || name === 'run_command')) ||
-    (permissionPreset === 'Balanced' && name === 'run_command')
-  ) {
+  const mode = resolveToolMode(name, permissionPreset, policy);
+  if (mode === 'Deny') {
+    return { success: false, error: `Tool "${name}" is denied by Tool Permissions settings.` };
+  }
+  if (mode === 'Ask') {
     const choice = await vscode.window.showWarningMessage(
-      `RiDa Code (${permissionPreset}): Allow ${name}?`,
+      `RiDa Code (${permissionPreset}): ${describeToolAction(name, args)}`,
       { modal: true },
       'Allow',
       'Deny'
@@ -301,7 +375,7 @@ export async function executeTool(
 
       case 'run_command': {
         const command = String(args.command || '');
-        const { stdout, stderr } = await execAsync(command, { cwd: root, timeout: 30000, maxBuffer: 1024 * 1024 });
+        const { stdout, stderr } = await execAsync(command, { cwd: root, timeout: 30000, maxBuffer: 1024 * 1024, signal });
         return {
           stdout: stdout.slice(0, 8000),
           stderr: stderr.slice(0, 4000),
@@ -311,10 +385,48 @@ export async function executeTool(
 
       case 'browser_fetch': {
         const url = String(args.url || '');
+        const ruleLines = String(policy?.browserActuationRules || '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const browserDenied = ruleLines
+          .filter((l) => l.startsWith('!') || /^deny:/i.test(l))
+          .map((l) => l.replace(/^!|^deny:/i, '').trim())
+          .filter(Boolean);
+        const browserAllowed = ruleLines
+          .filter((l) => !l.startsWith('!') && !/^deny:/i.test(l))
+          .map((l) => l.replace(/^allow:/i, '').trim())
+          .filter(Boolean);
+        const denied = [...(policy?.networkDeniedDomains || []), ...browserDenied];
+        if (denied.some((pat) => matchesDomainPattern(url, pat))) {
+          return { success: false, error: `Blocked by Network / Browser Access Rules (denied): ${url}` };
+        }
+        const netAllowed = policy?.networkAllowedDomains || ['*'];
+        if (netAllowed.length > 0 && !netAllowed.includes('*') && !netAllowed.some((pat) => matchesDomainPattern(url, pat))) {
+          return { success: false, error: `Blocked by Network Access Rules (not in allowlist): ${url}` };
+        }
+        if (browserAllowed.length > 0 && !browserAllowed.includes('*') && !browserAllowed.some((pat) => matchesDomainPattern(url, pat))) {
+          return { success: false, error: `Blocked by Browser Actuation Rules (not in allowlist): ${url}` };
+        }
         if (args.openInEditor) {
+          const jsPolicy = policy?.browserJsExecutionPolicy || 'Request Review';
+          if (jsPolicy === 'Deny') {
+            return { success: false, error: 'Opening built-in browser blocked by Browser JS execution policy (Deny).' };
+          }
+          if (jsPolicy === 'Request Review') {
+            const openChoice = await vscode.window.showWarningMessage(
+              `RiDa Code Browser: Open ${url} in editor browser?`,
+              { modal: true },
+              'Allow',
+              'Deny'
+            );
+            if (openChoice !== 'Allow') {
+              return { success: false, error: `Browser actuation denied for: ${url}` };
+            }
+          }
           await vscode.commands.executeCommand('simpleBrowser.show', url);
         }
-        const res = await fetch(url, { headers: { 'User-Agent': 'RidaCode-VSCode/0.1' } });
+        const res = await fetch(url, { headers: { 'User-Agent': 'RidaCode-VSCode/0.1' }, signal });
         const html = await res.text();
         const text = html
           .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -340,7 +452,8 @@ export async function executeTool(
         let imageModel = 'gemini-2.5-flash-image';
         try {
           const listRes = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(apiKey)}`
+            `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(apiKey)}`,
+            { signal }
           );
           if (listRes.ok) {
             const listData = (await listRes.json()) as {
@@ -363,6 +476,7 @@ export async function executeTool(
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal,
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: imgPrompt }] }],
             generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
@@ -435,6 +549,7 @@ export async function executeTool(
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal,
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: `You are a focused subagent: ${role}. Be concise and accurate.` }] },
             contents: [{ role: 'user', parts: [{ text: subPrompt }] }],
@@ -455,6 +570,9 @@ export async function executeTool(
         return { error: `Unknown tool: ${name}` };
     }
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
     const message = err instanceof Error ? err.message : String(err);
     return { error: message };
   }

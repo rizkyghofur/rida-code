@@ -1,4 +1,4 @@
-import { GEMINI_TOOLS, executeTool } from './agentTools';
+import { GEMINI_TOOLS, executeTool, AgentPolicy } from './agentTools';
 
 export interface GeminiPart {
   text?: string;
@@ -35,7 +35,8 @@ export async function runGeminiAgentTurn(
   customInstructions?: string,
   thinkingEffort?: string,
   permissionPreset: 'Turbo' | 'Balanced' | 'Strict' = 'Turbo',
-  artifactDir?: string
+  artifactDir?: string,
+  policy?: AgentPolicy
 ): Promise<{ reply: string; updatedHistory: GeminiContent[] }> {
   let workingHistory: GeminiContent[] = [...history];
   if (workingHistory.length > 30) {
@@ -150,9 +151,14 @@ export async function runGeminiAgentTurn(
 
     const responseParts: GeminiPart[] = [];
     for (const part of functionCalls) {
+      if (signal?.aborted) {
+        const abortErr = new Error('Aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       const fc = part.functionCall!;
       callbacks.onToolCall(fc.name, fc.args || {});
-      const result = await executeTool(fc.name, fc.args || {}, permissionPreset, apiKey, artifactDir);
+      const result = await executeTool(fc.name, fc.args || {}, permissionPreset, apiKey, artifactDir, policy, signal);
       callbacks.onToolResult(fc.name, result);
       responseParts.push({
         functionResponse: {
