@@ -490,6 +490,24 @@ export function getWebviewHtml(
       text-transform: uppercase;
       flex-shrink: 0;
     }
+    .media-tag.docx { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+    .media-tag.xlsx { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .media-tag.pptx { background: rgba(249, 115, 22, 0.18); color: #fdba74; }
+    .diagram-preview-wrap {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #141416;
+      margin: 6px 0;
+      overflow: hidden;
+    }
+    .diagram-canvas {
+      padding: 12px;
+      display: flex;
+      justify-content: center;
+      overflow-x: auto;
+      background: rgba(255, 255, 255, 0.015);
+    }
+    .diagram-canvas svg { max-width: 100%; height: auto; }
     #mediaLightbox {
       position: fixed;
       inset: 0;
@@ -1174,23 +1192,131 @@ export function getWebviewHtml(
       return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
+    function unescapeHtmlEntities(str) {
+      return String(str || '')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, '\\x27')
+        .replace(/&amp;/g, '&');
+    }
+
+    function sanitizeSvgHtml(rawSvg) {
+      const cleaned = rawSvg
+        .replace(/<script[\\s\\S]*?<\\/script>/gi, '')
+        .replace(/\\son[a-z]+\\s*=\\s*(?:"[^"]*"|\\x27[^\\x27]*\\x27|[^\\s>]+)/gi, '')
+        .replace(/javascript:/gi, '');
+      return /<svg[\\s>]/i.test(cleaned) ? cleaned : '';
+    }
+
+    function renderMermaidToSvg(src) {
+      const lines = String(src || '').split(/\\r?\\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('%%'));
+      if (lines.length < 2) return '';
+      const head = lines[0].toLowerCase();
+      if (head.startsWith('flowchart') || head.startsWith('graph')) {
+        const nodes = [];
+        const nodeLabels = {};
+        const edges = [];
+        const regNode = (rawTok) => {
+          const m = rawTok.trim().match(/^([A-Za-z0-9_]+)(?:\\[([^\\]]+)\\]|\\(([^)]+)\\)|\\{([^}]+)\\})?/);
+          if (!m) return null;
+          const id = m[1];
+          if (!nodeLabels[id]) {
+            nodeLabels[id] = (m[2] || m[3] || m[4] || id).trim();
+            nodes.push(id);
+          }
+          return id;
+        };
+        for (let i = 1; i < lines.length; i++) {
+          const ln = lines[i];
+          const arrowM = ln.match(/^(.+?)\\s*(?:-->|==>|-.->|--\\|([^|]+)\\|-->)\\s*(.+)$/);
+          if (arrowM) {
+            const from = regNode(arrowM[1]);
+            const to = regNode(arrowM[3]);
+            if (from && to) edges.push({ from, to, label: (arrowM[2] || '').trim() });
+          } else {
+            regNode(ln);
+          }
+        }
+        if (nodes.length === 0) return '';
+        const isLR = /\\b(LR|RL)\\b/i.test(lines[0]);
+        const boxW = 140, boxH = 38, gap = 36;
+        const svgW = isLR ? Math.max(320, nodes.length * (boxW + gap) + 30) : 340;
+        const svgH = isLR ? 130 : Math.max(120, nodes.length * (boxH + gap) + 20);
+        const pos = {};
+        nodes.forEach((id, idx) => {
+          pos[id] = isLR
+            ? { x: 20 + idx * (boxW + gap), y: 46 }
+            : { x: 100, y: 16 + idx * (boxH + gap) };
+        });
+        let svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" width="' + svgW + '" height="' + svgH + '">';
+        svg += '<defs><marker id="mArr" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 Z" fill="#4fc3f7"/></marker></defs>';
+        edges.forEach((ed) => {
+          const p1 = pos[ed.from], p2 = pos[ed.to];
+          const x1 = isLR ? p1.x + boxW : p1.x + boxW / 2;
+          const y1 = isLR ? p1.y + boxH / 2 : p1.y + boxH;
+          const x2 = isLR ? p2.x - 2 : p2.x + boxW / 2;
+          const y2 = isLR ? p2.y + boxH / 2 : p2.y - 2;
+          svg += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="#4fc3f7" stroke-width="1.6" marker-end="url(#mArr)"/>';
+        });
+        nodes.forEach((id) => {
+          const p = pos[id];
+          const lbl = escapeHtml(String(nodeLabels[id]).slice(0, 22));
+          svg += '<rect x="' + p.x + '" y="' + p.y + '" width="' + boxW + '" height="' + boxH + '" rx="8" fill="#222226" stroke="rgba(79,195,247,0.55)" stroke-width="1.2"/>';
+          svg += '<text x="' + (p.x + boxW / 2) + '" y="' + (p.y + 23) + '" text-anchor="middle" fill="#e5e7eb" font-size="12" font-family="sans-serif">' + lbl + '</text>';
+        });
+        svg += '</svg>';
+        return svg;
+      }
+      return '';
+    }
+
+    window.toggleDiagramSource = function (btn) {
+      const wrap = btn.closest('.diagram-preview-wrap');
+      const pre = wrap && wrap.querySelector('pre');
+      if (!pre) return;
+      const open = pre.style.display === 'none';
+      pre.style.display = open ? 'block' : 'none';
+      btn.textContent = open ? 'Hide code' : 'Code';
+    };
+
     function renderMarkdown(text) {
       const codeBlocks = [];
       let raw = escapeHtml(text || '').replace(/\\r\\n/g, '\\n');
       raw = raw.replace(/\\x60\\x60\\x60([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\\x60\\x60\\x60/g, function (_m, lang, code) {
         const label = lang || 'code';
+        const lower = label.toLowerCase();
         const mentionSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-3.92 7.94"/></svg>';
         const copySvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-        const blockHtml = '<div class="code-block-wrap">' +
-          '<div class="code-block-header">' +
-            '<span>' + label + '</span>' +
-            '<div class="code-block-actions">' +
-              '<button class="ghost-btn" title="Mention in prompt" onclick="mentionCodeBlock(this)">' + mentionSvg + '</button>' +
-              '<button class="ghost-btn" title="Copy code" onclick="copyCodeBlock(this)">' + copySvg + '</button>' +
-            '</div>' +
-          '</div>' +
-          '<pre><code>' + code.trim() + '</code></pre>' +
-        '</div>';
+        let visualSvg = '';
+        if (lower === 'svg') {
+          visualSvg = sanitizeSvgHtml(unescapeHtmlEntities(code));
+        } else if (lower === 'mermaid') {
+          visualSvg = renderMermaidToSvg(unescapeHtmlEntities(code));
+        }
+        const blockHtml = visualSvg
+          ? '<div class="diagram-preview-wrap">' +
+              '<div class="code-block-header">' +
+                '<span>' + label + ' preview</span>' +
+                '<div class="code-block-actions">' +
+                  '<button class="ghost-btn" onclick="toggleDiagramSource(this)">Code</button>' +
+                  '<button class="ghost-btn" title="Mention in prompt" onclick="mentionCodeBlock(this)">' + mentionSvg + '</button>' +
+                  '<button class="ghost-btn" title="Copy code" onclick="copyCodeBlock(this)">' + copySvg + '</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="diagram-canvas">' + visualSvg + '</div>' +
+              '<pre style="display:none;border-top:1px solid var(--border);"><code>' + code.trim() + '</code></pre>' +
+            '</div>'
+          : '<div class="code-block-wrap">' +
+              '<div class="code-block-header">' +
+                '<span>' + label + '</span>' +
+                '<div class="code-block-actions">' +
+                  '<button class="ghost-btn" title="Mention in prompt" onclick="mentionCodeBlock(this)">' + mentionSvg + '</button>' +
+                  '<button class="ghost-btn" title="Copy code" onclick="copyCodeBlock(this)">' + copySvg + '</button>' +
+                '</div>' +
+              '</div>' +
+              '<pre><code>' + code.trim() + '</code></pre>' +
+            '</div>';
         const token = '@@CODEBLOCK_' + codeBlocks.length + '@@';
         codeBlocks.push(blockHtml);
         return '\\n' + token + '\\n';
@@ -1985,11 +2111,15 @@ export function getWebviewHtml(
         aCard.className = 'artifact-card';
         const head = document.createElement('div');
         head.className = 'artifact-card-head';
-        const isPdf = Boolean(art.isPdf || /\\.pdf$/i.test(art.filename || ''));
+        const fnLower = String(art.filename || '').toLowerCase();
+        const isPdf = Boolean(art.isPdf || fnLower.endsWith('.pdf'));
+        const officeExt = art.format ? String(art.format).toLowerCase() : (fnLower.endsWith('.docx') ? 'docx' : fnLower.endsWith('.xlsx') ? 'xlsx' : fnLower.endsWith('.pptx') ? 'pptx' : '');
         head.innerHTML =
           (isPdf
             ? '<span class="media-tag">PDF</span>'
-            : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;opacity:0.85;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>') +
+            : officeExt
+              ? '<span class="media-tag ' + officeExt + '">' + officeExt.toUpperCase() + '</span>'
+              : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;opacity:0.85;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>') +
           '<span>' + escapeHtml(art.title || art.filename || 'Artifact') + '</span>';
         aCard.appendChild(head);
         if (art.summary) {
@@ -2619,6 +2749,7 @@ export function getWebviewHtml(
           else if (msg.name === 'browser_fetch') workStatusText = 'Fetching URL...';
           else if (msg.name === 'generate_image') workStatusText = 'Generating image...';
           else if (msg.name === 'generate_pdf') workStatusText = 'Generating PDF...';
+          else if (msg.name === 'generate_office') workStatusText = 'Generating ' + String(args.format || 'office').toUpperCase() + '...';
           else if (msg.name === 'write_artifact') workStatusText = 'Writing ' + shortPath(args.filename || 'artifact') + '...';
           else if (msg.name === 'list_artifacts') workStatusText = 'Listing artifacts...';
           else if (msg.name === 'invoke_subagent') workStatusText = 'Running subagent (' + (args.role || 'helper') + ')...';
@@ -2730,6 +2861,28 @@ export function getWebviewHtml(
               type: 'detail',
               title: 'Listed conversation artifacts (' + arts.length + ' items)',
               detail: arts.map((a) => a.filename).join('\\n') || '(empty)'
+            });
+          } else if (msg.name === 'generate_office' && msg.result && msg.result.success) {
+            const op = String(msg.result.path || '');
+            const fn = String(msg.result.filename || op.split(/[\\\\/]/).pop() || 'document.docx');
+            const fmt = String(msg.result.format || 'docx').toUpperCase();
+            if (!spArtifacts.some((a) => a.path === op)) {
+              spArtifacts.unshift({ filename: fn, path: op });
+              if (rightSidePanel.classList.contains('visible')) renderRightPanel();
+            }
+            appendLiveStep({
+              type: 'detail',
+              filePath: op,
+              title: 'Generated ' + fmt + ': ' + fn,
+              detail: 'Saved to: ' + op,
+              artifact: {
+                filename: fn,
+                path: op,
+                title: String(msg.result.title || fn),
+                summary: String(msg.result.summary || ''),
+                format: fmt,
+                isOffice: true
+              }
             });
           } else if (msg.name === 'generate_pdf' && msg.result && msg.result.success) {
             const pp = String(msg.result.path || '');
