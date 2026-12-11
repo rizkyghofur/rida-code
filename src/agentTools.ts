@@ -2,16 +2,49 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import { spawn, ChildProcess } from 'child_process';
 import { callMcpToolStdio } from './mcpClient';
 import { GeneralSettings, BrowserSettings, ToolPermissions } from './settingsStore';
 
-const execAsync = promisify(exec);
+export interface BackgroundTaskSnapshot {
+  id: string;
+  kind: 'command' | 'subagent';
+  label: string;
+  command?: string;
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  stdout: string;
+  stderr: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+const activeTaskControllers = new Map<string, () => void>();
+
+export function stopBackgroundTask(taskId: string): boolean {
+  const stopFn = activeTaskControllers.get(taskId);
+  if (!stopFn) return false;
+  stopFn();
+  return true;
+}
+
+function terminateChildTree(child: ChildProcess): void {
+  if (!child.pid) {
+    try { child.kill(); } catch { /* ignore */ }
+    return;
+  }
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+      return;
+    } catch { /* fallback below */ }
+  }
+  try { child.kill('SIGTERM'); } catch { /* ignore */ }
+}
 
 export type AgentPolicy = Pick<GeneralSettings, 'toolPermissions' | 'networkAllowedDomains' | 'networkDeniedDomains'> & {
   browserJsExecutionPolicy?: BrowserSettings['jsExecutionPolicy'];
   browserActuationRules?: string;
+  onTaskUpdate?: (task: BackgroundTaskSnapshot) => void;
 };
 
 function describeToolAction(name: string, args: Record<string, unknown>): string {
@@ -449,11 +482,13 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'run_command',
-        description: 'Run a shell command in the workspace root.',
+        description: 'Run a shell command in the workspace root. Provide a concise description for Background Tasks and set isBackground true for long-running processes.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            command: { type: 'STRING', description: 'Shell command to execute.' }
+            command: { type: 'STRING', description: 'Shell command to execute.' },
+            description: { type: 'STRING', description: 'Short 3-8 word summary of what this command does (e.g. "Analyze point module and update graphify").' },
+            isBackground: { type: 'BOOLEAN', description: 'Set true to run asynchronously in the background without blocking the turn.' }
           },
           required: ['command']
         }
@@ -774,12 +809,155 @@ export async function executeTool(
 
       case 'run_command': {
         const command = String(args.command || '');
-        const { stdout, stderr } = await execAsync(command, { cwd: root, timeout: 30000, maxBuffer: 1024 * 1024, signal });
-        return {
-          stdout: stdout.slice(0, 8000),
-          stderr: stderr.slice(0, 4000),
-          exitCode: 0
+        const description = String(args.description || '').trim();
+        const isBackground = Boolean(args.isBackground);
+        const label = description || command.slice(0, 64) || 'Run command';
+        const taskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const startedAt = Date.now();
+        let stdout = '';
+        let stderr = '';
+        let stoppedByUser = false;
+        let lastEmit = 0;
+
+        const emitTask = (status: BackgroundTaskSnapshot['status'], force = false, finishedAt?: number) => {
+          const now = Date.now();
+          if (!force && status === 'running' && now - lastEmit < 250) return;
+          lastEmit = now;
+          policy?.onTaskUpdate?.({
+            id: taskId,
+            kind: 'command',
+            label,
+            command,
+            status,
+            stdout: stdout.slice(-8000),
+            stderr: stderr.slice(-4000),
+            startedAt,
+            ...(finishedAt !== undefined ? { finishedAt } : {}),
+          });
         };
+
+        emitTask('running', true);
+
+        const child = spawn(command, { cwd: root, shell: true, windowsHide: true });
+        let settled = false;
+
+        const completion = new Promise<Record<string, unknown>>((resolve, reject) => {
+          const maxMs = isBackground ? 10 * 60 * 1000 : 30 * 1000;
+          const timer = setTimeout(() => {
+            terminateChildTree(child);
+            if (!settled) {
+              settled = true;
+              emitTask('failed', true, Date.now());
+              activeTaskControllers.delete(taskId);
+              resolve({
+                taskId,
+                label,
+                command,
+                stdout: stdout.slice(0, 8000),
+                stderr: (stderr + '\n[Timed out]').slice(0, 4000),
+                exitCode: -1,
+                error: `Command timed out after ${Math.round(maxMs / 1000)}s.`,
+              });
+            }
+          }, maxMs);
+
+          const cleanup = () => {
+            clearTimeout(timer);
+            activeTaskControllers.delete(taskId);
+            if (signal && !isBackground) {
+              signal.removeEventListener('abort', onAbort);
+            }
+          };
+
+          const onAbort = () => {
+            stoppedByUser = true;
+            terminateChildTree(child);
+            cleanup();
+            if (!settled) {
+              settled = true;
+              emitTask('stopped', true, Date.now());
+              const abortErr = new Error('Aborted');
+              abortErr.name = 'AbortError';
+              reject(abortErr);
+            }
+          };
+
+          if (signal && !isBackground) {
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+
+          activeTaskControllers.set(taskId, () => {
+            stoppedByUser = true;
+            terminateChildTree(child);
+          });
+
+          child.stdout?.on('data', (chunk: Buffer) => {
+            if (stdout.length < 32768) stdout += chunk.toString('utf8');
+            emitTask('running');
+          });
+          child.stderr?.on('data', (chunk: Buffer) => {
+            if (stderr.length < 16384) stderr += chunk.toString('utf8');
+            emitTask('running');
+          });
+
+          child.on('error', (err) => {
+            cleanup();
+            stderr += (stderr ? '\n' : '') + err.message;
+            if (!settled) {
+              settled = true;
+              emitTask('failed', true, Date.now());
+              resolve({
+                taskId,
+                label,
+                command,
+                stdout: stdout.slice(0, 8000),
+                stderr: stderr.slice(0, 4000),
+                exitCode: -1,
+                error: err.message,
+              });
+            }
+          });
+
+          child.on('close', (code) => {
+            cleanup();
+            const status: BackgroundTaskSnapshot['status'] = stoppedByUser
+              ? 'stopped'
+              : code === 0
+                ? 'completed'
+                : 'failed';
+            emitTask(status, true, Date.now());
+            if (!settled) {
+              settled = true;
+              resolve({
+                taskId,
+                label,
+                command,
+                stdout: stdout.slice(0, 8000),
+                stderr: stderr.slice(0, 4000),
+                exitCode: code ?? -1,
+                ...(stoppedByUser
+                  ? { stopped: true, error: 'Command stopped by user.' }
+                  : code !== 0
+                    ? { error: `Command exited with code ${code}` }
+                    : {}),
+              });
+            }
+          });
+        });
+
+        if (isBackground) {
+          completion.catch(() => {});
+          return {
+            taskId,
+            status: 'running',
+            label,
+            command,
+            isBackground: true,
+            message: 'Command started in background. User can monitor or stop it from Background Tasks.',
+          };
+        }
+
+        return await completion;
       }
 
       case 'browser_fetch': {
@@ -1018,26 +1196,102 @@ export async function executeTool(
         }
         const role = String(args.role || 'Assistant');
         const subPrompt = String(args.prompt || '');
-        const subModel = vscode.workspace.getConfiguration('ridaCode').get<string>('model', 'gemini-2.5-flash');
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(subModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: `You are a focused subagent: ${role}. Be concise and accurate.` }] },
-            contents: [{ role: 'user', parts: [{ text: subPrompt }] }],
-            generationConfig: { temperature: 0.2 }
-          })
+        const taskId = `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const startedAt = Date.now();
+        const subAbort = new AbortController();
+        let stoppedByUser = false;
+        const onParentAbort = () => subAbort.abort();
+        signal?.addEventListener('abort', onParentAbort, { once: true });
+        activeTaskControllers.set(taskId, () => {
+          stoppedByUser = true;
+          subAbort.abort();
         });
-        if (!res.ok) {
-          return { error: `Subagent API ${res.status}: ${await res.text()}` };
+        policy?.onTaskUpdate?.({
+          id: taskId,
+          kind: 'subagent',
+          label: role,
+          command: subPrompt.slice(0, 120),
+          status: 'running',
+          stdout: '',
+          stderr: '',
+          startedAt,
+        });
+        try {
+          const subModel = vscode.workspace.getConfiguration('ridaCode').get<string>('model', 'gemini-2.5-flash');
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(subModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: subAbort.signal,
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: `You are a focused subagent: ${role}. Be concise and accurate.` }] },
+              contents: [{ role: 'user', parts: [{ text: subPrompt }] }],
+              generationConfig: { temperature: 0.2 }
+            })
+          });
+          if (!res.ok) {
+            const errTxt = await res.text();
+            policy?.onTaskUpdate?.({
+              id: taskId,
+              kind: 'subagent',
+              label: role,
+              command: subPrompt.slice(0, 120),
+              status: 'failed',
+              stdout: '',
+              stderr: `Subagent API ${res.status}: ${errTxt}`,
+              startedAt,
+              finishedAt: Date.now(),
+            });
+            return { error: `Subagent API ${res.status}: ${errTxt}` };
+          }
+          const data = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const reply = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() || '';
+          policy?.onTaskUpdate?.({
+            id: taskId,
+            kind: 'subagent',
+            label: role,
+            command: subPrompt.slice(0, 120),
+            status: 'completed',
+            stdout: reply.slice(0, 8000),
+            stderr: '',
+            startedAt,
+            finishedAt: Date.now(),
+          });
+          return { role, reply };
+        } catch (err) {
+          if (signal?.aborted) {
+            policy?.onTaskUpdate?.({
+              id: taskId,
+              kind: 'subagent',
+              label: role,
+              command: subPrompt.slice(0, 120),
+              status: 'stopped',
+              stdout: '',
+              stderr: 'Stopped by user.',
+              startedAt,
+              finishedAt: Date.now(),
+            });
+            throw err;
+          }
+          const errMsg = stoppedByUser ? 'Subagent stopped by user.' : err instanceof Error ? err.message : String(err);
+          policy?.onTaskUpdate?.({
+            id: taskId,
+            kind: 'subagent',
+            label: role,
+            command: subPrompt.slice(0, 120),
+            status: stoppedByUser ? 'stopped' : 'failed',
+            stdout: '',
+            stderr: errMsg,
+            startedAt,
+            finishedAt: Date.now(),
+          });
+          return { error: errMsg };
+        } finally {
+          activeTaskControllers.delete(taskId);
+          signal?.removeEventListener('abort', onParentAbort);
         }
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const reply = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('\n').trim() || '';
-        return { role, reply };
       }
 
       default:
