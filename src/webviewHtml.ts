@@ -239,6 +239,28 @@ export function getWebviewHtml(
       font-size: 12px;
     }
     .worked-steps.open { display: flex; }
+    .step-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .step-ext {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      min-width: 18px;
+      text-align: center;
+      color: #38bdf8;
+      flex-shrink: 0;
+    }
+    .step-file-link {
+      color: var(--fg);
+      cursor: pointer;
+    }
+    .step-file-link:hover { text-decoration: underline; }
     .nano-badge {
       display: inline-flex;
       align-items: center;
@@ -261,6 +283,7 @@ export function getWebviewHtml(
       border-radius: 10px;
       border: 1px solid var(--border);
       margin-top: 6px;
+      cursor: zoom-in;
     }
     .artifact-card {
       background: rgba(255, 255, 255, 0.02);
@@ -384,6 +407,10 @@ export function getWebviewHtml(
     .composer-box:focus-within {
       border-color: rgba(255, 255, 255, 0.22);
     }
+    .composer-box.drag-over {
+      border-color: var(--accent);
+      background: rgba(79, 195, 247, 0.06);
+    }
     #attachments {
       display: flex;
       gap: 5px;
@@ -398,8 +425,110 @@ export function getWebviewHtml(
       display: flex;
       align-items: center;
       gap: 5px;
+      cursor: pointer;
     }
     .att-badge span { cursor: pointer; opacity: 0.8; }
+    .att-thumb {
+      width: 18px;
+      height: 18px;
+      border-radius: 3px;
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+    .chat-media-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-items: flex-end;
+      max-width: 100%;
+    }
+    .chat-media-img {
+      max-width: 100%;
+      max-height: 240px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      cursor: zoom-in;
+      object-fit: contain;
+      background: #111;
+    }
+    .chat-media-video {
+      max-width: 100%;
+      max-height: 220px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #000;
+    }
+    .chat-media-audio {
+      width: 100%;
+      max-width: 280px;
+      height: 34px;
+    }
+    .media-file-card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.03);
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--fg);
+      max-width: 100%;
+    }
+    .media-file-card:hover {
+      background: rgba(255, 255, 255, 0.07);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .media-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(248, 113, 113, 0.16);
+      color: #fca5a5;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    #mediaLightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 120;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: rgba(0, 0, 0, 0.86);
+      padding: 16px;
+    }
+    #mediaLightbox.visible { display: flex; }
+    #mediaLightboxBody {
+      max-width: 96%;
+      max-height: 78vh;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #mediaLightboxBody img, #mediaLightboxBody video {
+      max-width: 100%;
+      max-height: 76vh;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    #mediaLightboxBody pre {
+      background: #141414;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12px;
+      max-width: 92vw;
+      max-height: 72vh;
+      overflow: auto;
+      white-space: pre-wrap;
+      margin: 0;
+    }
     #snippetHoverBox {
       position: fixed;
       z-index: 80;
@@ -770,6 +899,16 @@ export function getWebviewHtml(
   </div>
 
   <div id="snippetHoverBox"></div>
+  <div id="mediaLightbox">
+    <div style="width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <span id="mediaLightboxTitle" style="font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+      <div style="display:flex;gap:6px;flex-shrink:0;">
+        <button class="ghost-btn" id="btnLightboxOpen" style="border:1px solid var(--border);padding:3px 8px;color:var(--fg);">Open in VS Code</button>
+        <button class="ghost-btn" id="btnLightboxClose" style="padding:3px 8px;color:var(--fg);">✕</button>
+      </div>
+    </div>
+    <div id="mediaLightboxBody"></div>
+  </div>
 
   <div class="composer-wrap">
     <!-- Add Context Popover (+) -->
@@ -1119,21 +1258,66 @@ export function getWebviewHtml(
         const wrap = document.createElement('div');
         wrap.className = 'user-msg-wrap';
         if (Array.isArray(msgAttachments) && msgAttachments.length > 0) {
+          const mediaList = document.createElement('div');
+          mediaList.className = 'chat-media-list';
           const attRow = document.createElement('div');
           attRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;';
           msgAttachments.forEach((att) => {
+            const mSrc = getMediaSrc(att);
+            const mime = att.mimeType || '';
+            if (mime.startsWith('image/') && mSrc) {
+              const img = document.createElement('img');
+              img.className = 'chat-media-img';
+              img.src = mSrc;
+              img.alt = att.label || 'Image';
+              img.title = att.label + ' (Click to zoom)';
+              img.onclick = () => openMediaLightbox(att);
+              mediaList.appendChild(img);
+              return;
+            }
+            if (mime.startsWith('video/') && mSrc) {
+              const vid = document.createElement('video');
+              vid.className = 'chat-media-video';
+              vid.controls = true;
+              vid.preload = 'metadata';
+              vid.src = mSrc;
+              mediaList.appendChild(vid);
+              return;
+            }
+            if (mime.startsWith('audio/') && mSrc) {
+              const aud = document.createElement('audio');
+              aud.className = 'chat-media-audio';
+              aud.controls = true;
+              aud.src = mSrc;
+              mediaList.appendChild(aud);
+              return;
+            }
+            if (mime === 'application/pdf') {
+              const card = document.createElement('div');
+              card.className = 'media-file-card';
+              card.innerHTML = '<span class="media-tag">PDF</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(att.label) + '</span>';
+              card.title = 'Click to open PDF';
+              card.onclick = () => vscode.postMessage({ type: 'openFile', path: att.pathOrUrl });
+              mediaList.appendChild(card);
+              return;
+            }
             const b = document.createElement('button');
             b.className = 'att-badge';
             b.style.cssText = 'border:none;cursor:pointer;';
             b.textContent = att.label;
             b.title = att.pathOrUrl;
+            if (att.content) {
+              b.onmouseenter = () => showHoverSnippet(b, att.content);
+              b.onmouseleave = () => { snippetHoverBox.style.display = 'none'; };
+            }
             b.onclick = () => {
               if (att.type === 'url') vscode.postMessage({ type: 'openBrowser', url: att.pathOrUrl });
               else vscode.postMessage({ type: 'openFile', path: att.pathOrUrl });
             };
             attRow.appendChild(b);
           });
-          wrap.appendChild(attRow);
+          if (mediaList.children.length > 0) wrap.appendChild(mediaList);
+          if (attRow.children.length > 0) wrap.appendChild(attRow);
         }
         const div = document.createElement('div');
         div.className = 'msg user';
@@ -1233,30 +1417,132 @@ export function getWebviewHtml(
     }
 
     const snippetHoverBox = document.getElementById('snippetHoverBox');
+    const mediaLightbox = document.getElementById('mediaLightbox');
+    const mediaLightboxTitle = document.getElementById('mediaLightboxTitle');
+    const mediaLightboxBody = document.getElementById('mediaLightboxBody');
+    const btnLightboxOpen = document.getElementById('btnLightboxOpen');
+    let lightboxFilePath = '';
+
+    document.getElementById('btnLightboxClose').onclick = () => {
+      mediaLightbox.classList.remove('visible');
+      mediaLightboxBody.innerHTML = '';
+    };
+    mediaLightbox.onclick = (e) => {
+      if (e.target === mediaLightbox) {
+        mediaLightbox.classList.remove('visible');
+        mediaLightboxBody.innerHTML = '';
+      }
+    };
+    btnLightboxOpen.onclick = () => {
+      if (lightboxFilePath) vscode.postMessage({ type: 'openFile', path: lightboxFilePath });
+    };
+
+    function getMediaSrc(att) {
+      if (!att) return '';
+      if (att.previewUri) return att.previewUri;
+      if (att.base64Data && att.mimeType) return 'data:' + att.mimeType + ';base64,' + att.base64Data;
+      return '';
+    }
+
+    function openMediaLightbox(att) {
+      const src = getMediaSrc(att);
+      const mime = (att && att.mimeType) || '';
+      lightboxFilePath = (att && att.pathOrUrl) || '';
+      btnLightboxOpen.style.display = (lightboxFilePath && (lightboxFilePath.includes('\\\\') || lightboxFilePath.includes('/'))) ? 'inline-block' : 'none';
+      mediaLightboxTitle.textContent = (att && att.label) || 'Preview';
+      mediaLightboxBody.innerHTML = '';
+      if (mime.startsWith('image/') && src) {
+        const img = document.createElement('img');
+        img.src = src;
+        mediaLightboxBody.appendChild(img);
+      } else if (mime.startsWith('video/') && src) {
+        const vid = document.createElement('video');
+        vid.controls = true;
+        vid.autoplay = true;
+        vid.src = src;
+        mediaLightboxBody.appendChild(vid);
+      } else if (mime.startsWith('audio/') && src) {
+        const aud = document.createElement('audio');
+        aud.controls = true;
+        aud.autoplay = true;
+        aud.src = src;
+        mediaLightboxBody.appendChild(aud);
+      } else if (att && att.content) {
+        const pre = document.createElement('pre');
+        pre.textContent = String(att.content);
+        mediaLightboxBody.appendChild(pre);
+      } else {
+        const msg = document.createElement('div');
+        msg.style.cssText = 'color:var(--muted);font-size:12px;';
+        msg.textContent = 'Click "Open in VS Code" to view ' + ((att && att.label) || 'this file') + '.';
+        mediaLightboxBody.appendChild(msg);
+      }
+      mediaLightbox.classList.add('visible');
+    }
+
+    function showHoverSnippet(anchorEl, textContent) {
+      const rect = anchorEl.getBoundingClientRect();
+      snippetHoverBox.innerHTML = '';
+      snippetHoverBox.textContent = String(textContent).slice(0, 1500);
+      snippetHoverBox.style.display = 'block';
+      snippetHoverBox.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 350)) + 'px';
+      snippetHoverBox.style.bottom = (window.innerHeight - rect.top + 6) + 'px';
+    }
 
     function renderAttachments() {
       attachmentsEl.innerHTML = '';
       attachments.forEach((att, idx) => {
         const badge = document.createElement('div');
         badge.className = 'att-badge';
-        badge.innerHTML = escapeHtml(att.label) + ' <span data-idx="' + idx + '">✕</span>';
-        badge.querySelector('span').onclick = (e) => {
+        const mSrc = getMediaSrc(att);
+        const mime = att.mimeType || '';
+        if (mime.startsWith('image/') && mSrc) {
+          const thumb = document.createElement('img');
+          thumb.className = 'att-thumb';
+          thumb.src = mSrc;
+          badge.appendChild(thumb);
+        } else if (mime === 'application/pdf') {
+          const tag = document.createElement('span');
+          tag.className = 'media-tag';
+          tag.textContent = 'PDF';
+          badge.appendChild(tag);
+        } else if (mime.startsWith('video/')) {
+          const icon = document.createElement('span');
+          icon.textContent = '🎬';
+          badge.appendChild(icon);
+        } else if (mime.startsWith('audio/')) {
+          const icon = document.createElement('span');
+          icon.textContent = '🎵';
+          badge.appendChild(icon);
+        }
+        const lbl = document.createElement('strong');
+        lbl.style.cssText = 'font-weight:400;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        lbl.textContent = att.label;
+        badge.appendChild(lbl);
+        const closeX = document.createElement('span');
+        closeX.textContent = '✕';
+        closeX.onclick = (e) => {
           e.stopPropagation();
           snippetHoverBox.style.display = 'none';
           attachments.splice(idx, 1);
           renderAttachments();
         };
+        badge.appendChild(closeX);
+        badge.onclick = () => {
+          if (att.mimeType || att.content) openMediaLightbox(att);
+        };
         if (att.content) {
+          badge.onmouseenter = () => showHoverSnippet(badge, att.content);
+          badge.onmouseleave = () => { snippetHoverBox.style.display = 'none'; };
+        } else if (mime.startsWith('image/') && mSrc) {
           badge.onmouseenter = () => {
             const rect = badge.getBoundingClientRect();
-            snippetHoverBox.textContent = String(att.content).slice(0, 1500);
+            snippetHoverBox.innerHTML = '<img src="' + mSrc + '" style="max-width:260px;max-height:170px;border-radius:6px;display:block;" />';
             snippetHoverBox.style.display = 'block';
-            snippetHoverBox.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 350)) + 'px';
+            snippetHoverBox.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 280)) + 'px';
             snippetHoverBox.style.bottom = (window.innerHeight - rect.top + 6) + 'px';
           };
-          badge.onmouseleave = () => {
-            snippetHoverBox.style.display = 'none';
-          };
+          badge.onmouseleave = () => { snippetHoverBox.style.display = 'none'; };
         }
         attachmentsEl.appendChild(badge);
       });
@@ -1488,10 +1774,58 @@ export function getWebviewHtml(
       }, 1000);
     }
 
+    function makeExtBadge(fileName) {
+      const ext = (String(fileName || '').split('.').pop() || '').toUpperCase().slice(0, 4);
+      const span = document.createElement('span');
+      span.className = 'step-ext';
+      const colors = { TS: '#3178c6', TSX: '#3178c6', JS: '#facc15', JSX: '#facc15', JSON: '#eab308', MD: '#60a5fa', CSS: '#38bdf8', HTML: '#f97316', PY: '#4ade80', PDF: '#f87171' };
+      span.style.color = colors[ext] || '#9ca3af';
+      span.textContent = ext || 'FILE';
+      return span;
+    }
+
     function createStepElement(step) {
       const s = document.createElement('div');
       if (typeof step === 'string') {
         s.textContent = step;
+      } else if (step.type === 'detail' && step.action === 'Analyzed' && step.filePath) {
+        const fn = step.fileName || String(step.filePath).split(/[\\\\/]/).pop() || step.filePath;
+        const rangeTag = step.startLine !== undefined
+          ? ' #L' + step.startLine + (step.endLine && step.endLine !== step.startLine ? '-' + step.endLine : '')
+          : '';
+        const openTarget = step.filePath + (step.startLine !== undefined ? '#L' + step.startLine + (step.endLine && step.endLine !== step.startLine ? '-' + step.endLine : '') : '');
+        const row = document.createElement('div');
+        row.className = 'step-row';
+        const verb = document.createElement('span');
+        verb.style.color = 'var(--muted)';
+        verb.textContent = 'Analyzed';
+        const fileLink = document.createElement('span');
+        fileLink.className = 'step-file-link';
+        fileLink.textContent = fn + rangeTag;
+        fileLink.title = 'Open ' + fn + rangeTag + ' in editor';
+        fileLink.onclick = (e) => {
+          e.stopPropagation();
+          vscode.postMessage({ type: 'openFile', path: openTarget });
+        };
+        const chevBtn = document.createElement('span');
+        chevBtn.style.cssText = 'cursor:pointer;display:inline-flex;align-items:center;opacity:0.55;';
+        chevBtn.title = 'Toggle content preview';
+        chevBtn.innerHTML = '<svg class="cmd-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+        const detPre = document.createElement('pre');
+        detPre.style.cssText = 'display:none;background:#111;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:6px 0 2px;max-height:160px;overflow:auto;font-size:11px;line-height:1.45;white-space:pre-wrap;';
+        detPre.textContent = step.detail || '';
+        chevBtn.onclick = () => {
+          const open = detPre.style.display === 'none';
+          detPre.style.display = open ? 'block' : 'none';
+          const c = chevBtn.querySelector('.cmd-chev');
+          if (c) c.style.transform = open ? 'rotate(90deg)' : 'rotate(0deg)';
+        };
+        row.appendChild(verb);
+        row.appendChild(makeExtBadge(fn));
+        row.appendChild(fileLink);
+        row.appendChild(chevBtn);
+        s.appendChild(row);
+        s.appendChild(detPre);
       } else if (step.type === 'detail') {
         const detToggle = document.createElement('div');
         detToggle.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
@@ -1539,24 +1873,31 @@ export function getWebviewHtml(
         s.appendChild(cmdToggle);
         s.appendChild(logPre);
       } else {
-        const fileBtn = document.createElement('strong');
+        const row = document.createElement('div');
+        row.className = 'step-row';
+        const verb = document.createElement('span');
+        verb.style.color = 'var(--muted)';
+        verb.textContent = 'Edited';
+        const fileBtn = document.createElement('span');
+        fileBtn.className = 'step-file-link';
         fileBtn.textContent = step.file;
-        fileBtn.style.cssText = 'cursor:pointer;text-decoration:underline;text-decoration-color:rgba(255,255,255,0.25);margin:0 4px;';
         fileBtn.title = 'Open file in editor';
         fileBtn.onclick = () => vscode.postMessage({ type: 'openFile', path: step.path });
         const diffBtn = document.createElement('span');
-        diffBtn.style.cursor = 'pointer';
+        diffBtn.style.cssText = 'cursor:pointer;display:inline-flex;gap:5px;margin-left:2px;';
         diffBtn.title = 'Open diff';
-        diffBtn.innerHTML = '<span style="color:#4ade80;">+' + step.added + '</span> <span style="color:#f87171;">-' + step.removed + '</span>';
+        diffBtn.innerHTML = '<span style="color:#4ade80;">+' + step.added + '</span><span style="color:#f87171;">-' + step.removed + '</span>';
         diffBtn.onclick = () => vscode.postMessage({
           type: 'openDiff',
           path: step.path,
           beforeContent: step.beforeContent,
           afterContent: step.afterContent
         });
-        s.appendChild(document.createTextNode('Edited '));
-        s.appendChild(fileBtn);
-        s.appendChild(diffBtn);
+        row.appendChild(verb);
+        row.appendChild(makeExtBadge(step.file));
+        row.appendChild(fileBtn);
+        row.appendChild(diffBtn);
+        s.appendChild(row);
       }
       return s;
     }
@@ -1644,8 +1985,11 @@ export function getWebviewHtml(
         aCard.className = 'artifact-card';
         const head = document.createElement('div');
         head.className = 'artifact-card-head';
+        const isPdf = Boolean(art.isPdf || /\\.pdf$/i.test(art.filename || ''));
         head.innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;opacity:0.85;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>' +
+          (isPdf
+            ? '<span class="media-tag">PDF</span>'
+            : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;opacity:0.85;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>') +
           '<span>' + escapeHtml(art.title || art.filename || 'Artifact') + '</span>';
         aCard.appendChild(head);
         if (art.summary) {
@@ -1711,6 +2055,7 @@ export function getWebviewHtml(
             const img = document.createElement('img');
             img.className = 'gen-img';
             img.src = st.imageUri;
+            img.onclick = () => openMediaLightbox({ label: st.title || 'Generated Image', pathOrUrl: st.filePath || '', mimeType: 'image/png', previewUri: st.imageUri });
             messagesEl.appendChild(img);
           }
         });
@@ -1813,6 +2158,98 @@ export function getWebviewHtml(
       });
     }
     renderModels();
+
+    const BINARY_EXT_MIME = {
+      png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', svg: 'image/svg+xml',
+      pdf: 'application/pdf', mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+      mp3: 'audio/mp3', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4'
+    };
+
+    const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+    function ingestWebFiles(fileList) {
+      Array.from(fileList || []).slice(0, 10).forEach((file) => {
+        let name = file.name || ('pasted_' + Date.now());
+        if (file.size > MAX_FILE_BYTES) {
+          addMessage('error', name + ' melebihi batas maksimal 25 MB (' + (file.size / (1024 * 1024)).toFixed(1) + ' MB).');
+          return;
+        }
+        if (name === 'image.png' && file.type && file.type.startsWith('image/')) {
+          name = 'screenshot_' + Date.now() + '.png';
+        }
+        const ext = (name.split('.').pop() || '').toLowerCase();
+        const mime = BINARY_EXT_MIME[ext] || (file.type && /^(image|video|audio)\\/|application\\/pdf/.test(file.type) ? file.type : '');
+        const reader = new FileReader();
+        if (mime) {
+          reader.onload = () => {
+            const b64 = String(reader.result || '').split(',')[1] || '';
+            if (b64) {
+              attachments.push({ type: 'file', label: name, pathOrUrl: file.path || name, mimeType: mime, base64Data: b64 });
+              renderAttachments();
+            }
+          };
+          reader.readAsDataURL(file);
+        } else {
+          reader.onload = () => {
+            const textContent = String(reader.result || '');
+            attachments.push({ type: 'file', label: name, pathOrUrl: file.path || name, content: textContent.slice(0, 20000) });
+            renderAttachments();
+          };
+          reader.readAsText(file);
+        }
+      });
+    }
+
+    promptInput.addEventListener('paste', (e) => {
+      const cd = e.clipboardData;
+      if (!cd) return;
+      const dtFiles = [];
+      if (cd.files && cd.files.length > 0) {
+        dtFiles.push(...cd.files);
+      } else if (cd.items) {
+        for (const it of cd.items) {
+          if (it.kind === 'file') {
+            const f = it.getAsFile();
+            if (f) dtFiles.push(f);
+          }
+        }
+      }
+      if (dtFiles.length > 0) {
+        e.preventDefault();
+        ingestWebFiles(dtFiles);
+        return;
+      }
+      if (!cd.getData('text/plain')) {
+        vscode.postMessage({ type: 'pasteClipboardFiles' });
+      }
+    });
+
+    const composerBoxEl = document.querySelector('.composer-box');
+    document.body.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (composerBoxEl) composerBoxEl.classList.add('drag-over');
+    });
+    document.body.addEventListener('dragleave', (e) => {
+      if (!e.relatedTarget && composerBoxEl) composerBoxEl.classList.remove('drag-over');
+    });
+    document.body.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (composerBoxEl) composerBoxEl.classList.remove('drag-over');
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      if (dt.files && dt.files.length > 0) {
+        ingestWebFiles(dt.files);
+        return;
+      }
+      const rawUriList = dt.getData('text/uri-list') || dt.getData('text/plain') || '';
+      const paths = rawUriList
+        .split(/\\r?\\n/)
+        .map((s) => s.trim())
+        .filter((s) => s && !s.startsWith('#') && (/^file:\\/\\//i.test(s) || /^[A-Za-z]:[\\\\/]/.test(s) || s.startsWith('/')));
+      if (paths.length > 0) {
+        vscode.postMessage({ type: 'attachPaths', paths });
+      }
+    });
 
     promptInput.addEventListener('keydown', (e) => {
       const shouldSend =
@@ -2181,6 +2618,7 @@ export function getWebviewHtml(
           else if (msg.name === 'run_command') workStatusText = 'Running ' + String(args.command || '').slice(0, 28) + '...';
           else if (msg.name === 'browser_fetch') workStatusText = 'Fetching URL...';
           else if (msg.name === 'generate_image') workStatusText = 'Generating image...';
+          else if (msg.name === 'generate_pdf') workStatusText = 'Generating PDF...';
           else if (msg.name === 'write_artifact') workStatusText = 'Writing ' + shortPath(args.filename || 'artifact') + '...';
           else if (msg.name === 'list_artifacts') workStatusText = 'Listing artifacts...';
           else if (msg.name === 'invoke_subagent') workStatusText = 'Running subagent (' + (args.role || 'helper') + ')...';
@@ -2227,12 +2665,19 @@ export function getWebviewHtml(
             });
           } else if (msg.name === 'read_file' && msg.result) {
             const fp = String(msg.result.path || '');
+            const fn = fp.split(/[\\\\/]/).pop() || fp;
             const content = String(msg.result.content || '');
-            const lines = content ? content.split('\\n').length : 0;
+            const sLine = typeof msg.result.startLine === 'number' ? msg.result.startLine : undefined;
+            const eLine = typeof msg.result.endLine === 'number' ? msg.result.endLine : undefined;
+            const rangeTag = sLine !== undefined ? '#L' + sLine + (eLine && eLine !== sLine ? '-' + eLine : '') : '';
             appendLiveStep({
               type: 'detail',
+              action: 'Analyzed',
               filePath: fp,
-              title: 'Analyzed ' + (fp.split(/[\\\\/]/).pop() || fp) + ' (' + lines + ' lines)',
+              fileName: fn,
+              startLine: sLine,
+              endLine: eLine,
+              title: 'Analyzed ' + fn + (rangeTag ? ' ' + rangeTag : ''),
               detail: content.slice(0, 1500)
             });
           } else if (msg.name === 'browser_fetch' && msg.result) {
@@ -2286,6 +2731,28 @@ export function getWebviewHtml(
               title: 'Listed conversation artifacts (' + arts.length + ' items)',
               detail: arts.map((a) => a.filename).join('\\n') || '(empty)'
             });
+          } else if (msg.name === 'generate_pdf' && msg.result && msg.result.success) {
+            const pp = String(msg.result.path || '');
+            const fn = String(msg.result.filename || pp.split(/[\\\\/]/).pop() || 'report.pdf');
+            const pdfTitle = String(msg.result.title || fn);
+            const pdfSummary = String(msg.result.summary || '');
+            if (!spArtifacts.some((a) => a.path === pp)) {
+              spArtifacts.unshift({ filename: fn, path: pp });
+              if (rightSidePanel.classList.contains('visible')) renderRightPanel();
+            }
+            appendLiveStep({
+              type: 'detail',
+              filePath: pp,
+              title: 'Generated PDF: ' + fn,
+              detail: 'Saved to: ' + pp,
+              artifact: {
+                filename: fn,
+                path: pp,
+                title: pdfTitle,
+                summary: pdfSummary,
+                isPdf: true
+              }
+            });
           } else if (msg.name === 'generate_image' && msg.result && msg.result.success && msg.result.imageDataUrl) {
             const gp = String(msg.result.path || '');
             const gName = gp.split(/[\\\\/]/).pop() || 'image.png';
@@ -2307,6 +2774,7 @@ export function getWebviewHtml(
             const img = document.createElement('img');
             img.className = 'gen-img';
             img.src = msg.result.imageDataUrl;
+            img.onclick = () => openMediaLightbox({ label: gName, pathOrUrl: gp, mimeType: 'image/png', previewUri: msg.result.imageDataUrl });
             messagesEl.appendChild(img);
             messagesEl.scrollTop = messagesEl.scrollHeight;
           } else if ((msg.name === 'edit_file' || msg.name === 'write_file') && msg.result && msg.result.success) {
@@ -2315,6 +2783,7 @@ export function getWebviewHtml(
             const entry = {
               path: p,
               file,
+              existedBefore: msg.result.existedBefore !== false,
               added: msg.result.added || 0,
               removed: msg.result.removed || 0,
               beforeContent: msg.result.beforeContent || '',
