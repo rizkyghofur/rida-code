@@ -1363,6 +1363,9 @@ export function getWebviewHtml(
         vscode.postMessage({ type: 'stopGeneration' });
         return;
       }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
       dispatchOrQueue();
     };
 
@@ -1432,6 +1435,7 @@ export function getWebviewHtml(
     let workChevEl = null;
     let workStatusText = 'Thinking...';
     let liveThoughtEl = null;
+    let conversationStepsMode = 'Default';
 
     function showThinking() {
       if (workTimer) { clearInterval(workTimer); workTimer = null; }
@@ -1449,13 +1453,14 @@ export function getWebviewHtml(
       workLabelEl.textContent = workStatusText + ' 0s';
       const chev = document.createElement('span');
       chev.style.cssText = 'display:none;align-items:center;justify-content:center;';
-      chev.innerHTML = '<svg class="worked-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+      const startOpen = conversationStepsMode === 'Verbose';
+      chev.innerHTML = '<svg class="worked-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;transform:rotate(' + (startOpen ? '90deg' : '0deg') + ');"><polyline points="9 18 15 12 9 6"/></svg>';
       workChevEl = chev;
       toggle.appendChild(workLabelEl);
       toggle.appendChild(chev);
 
       const stepsEl = document.createElement('div');
-      stepsEl.className = 'worked-steps';
+      stepsEl.className = startOpen ? 'worked-steps open' : 'worked-steps';
       workStepsEl = stepsEl;
       toggle.onclick = () => {
         if (stepsEl.children.length === 0) return;
@@ -1673,13 +1678,14 @@ export function getWebviewHtml(
       const lbl = document.createElement('span');
       lbl.textContent = workMeta.label;
       const hasSteps = Array.isArray(workMeta.steps) && workMeta.steps.length > 0;
+      const startOpen = hasSteps && conversationStepsMode === 'Verbose';
       const chev = document.createElement('span');
       chev.style.cssText = 'display:' + (hasSteps ? 'inline-flex' : 'none') + ';align-items:center;justify-content:center;';
-      chev.innerHTML = '<svg class="worked-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;"><polyline points="9 18 15 12 9 6"/></svg>';
+      chev.innerHTML = '<svg class="worked-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;transform:rotate(' + (startOpen ? '90deg' : '0deg') + ');"><polyline points="9 18 15 12 9 6"/></svg>';
       toggle.appendChild(lbl);
       toggle.appendChild(chev);
       const stepsEl = document.createElement('div');
-      stepsEl.className = 'worked-steps';
+      stepsEl.className = startOpen ? 'worked-steps open' : 'worked-steps';
       if (hasSteps) {
         workMeta.steps.forEach((st) => stepsEl.appendChild(createStepElement(st)));
       }
@@ -2070,6 +2076,9 @@ export function getWebviewHtml(
             sendMessageKey = msg.general.sendMessageKey || 'Enter';
             queuedMessagesMode = msg.general.queuedMessages || 'Queue';
           }
+          if (msg.appearance) {
+            conversationStepsMode = msg.appearance.conversationSteps || 'Default';
+          }
           updateWelcome(Boolean(msg.hasKey));
           if (msg.currentConvId) currentConvId = msg.currentConvId;
           if (Array.isArray(msg.artifacts)) {
@@ -2107,6 +2116,24 @@ export function getWebviewHtml(
           if (msg.general) {
             sendMessageKey = msg.general.sendMessageKey || 'Enter';
             queuedMessagesMode = msg.general.queuedMessages || 'Queue';
+          }
+          break;
+        case 'appearanceSettings':
+          if (msg.appearance) {
+            conversationStepsMode = msg.appearance.conversationSteps || 'Default';
+          }
+          break;
+        case 'systemNotify':
+          if (typeof Notification !== 'undefined') {
+            if (Notification.permission === 'granted') {
+              new Notification(msg.title || 'RiDa Code', { body: msg.body || '' });
+            } else if (Notification.permission === 'default') {
+              Notification.requestPermission().then((perm) => {
+                if (perm === 'granted') {
+                  new Notification(msg.title || 'RiDa Code', { body: msg.body || '' });
+                }
+              }).catch(() => {});
+            }
           }
           break;
         case 'apiKeyStatus':

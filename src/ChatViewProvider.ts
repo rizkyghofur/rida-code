@@ -9,6 +9,8 @@ import {
   ConversationRecord,
   SavedAttachmentRef,
   buildCustomizationsPrompt,
+  getAppearanceSettings,
+  getBrowserSettings,
   getConversations,
   getGeneralSettings,
   getNotificationSettings,
@@ -93,6 +95,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             model,
             pcName: os.hostname(),
             general: getGeneralSettings(this.context),
+            appearance: getAppearanceSettings(this.context),
             conversations,
             currentConvId: this.currentConvId,
             artifacts: this.listConversationArtifacts(this.currentConvId),
@@ -537,6 +540,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   public notifyGeneralSettings(general: unknown): void {
     this.view?.webview.postMessage({ type: "generalSettings", general });
+  }
+
+  public notifyAppearanceSettings(appearance: unknown): void {
+    this.view?.webview.postMessage({ type: "appearanceSettings", appearance });
   }
 
   public notifyApiKeyStatus(hasKey: boolean): void {
@@ -1017,6 +1024,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         this.thinkingEffort,
         getGeneralSettings(this.context).permissionPreset,
         this.getArtifactDir(),
+        {
+          ...getGeneralSettings(this.context),
+          browserJsExecutionPolicy: getBrowserSettings(this.context).jsExecutionPolicy,
+          browserActuationRules: getBrowserSettings(this.context).actuationRules,
+        },
       );
 
       this.history = result.updatedHistory;

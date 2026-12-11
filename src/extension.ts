@@ -55,6 +55,12 @@ export function activate(context: vscode.ExtensionContext) {
       provider.notifyGeneralSettings(general);
     })
   );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('ridaCode.refreshAppearanceSettings', (appearance: unknown) => {
+      provider.notifyAppearanceSettings(appearance);
+    })
+  );
 }
 
 export function deactivate() {}
