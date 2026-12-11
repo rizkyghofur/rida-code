@@ -998,6 +998,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.abortController = new AbortController();
     const turnStart = Date.now();
     const turnSteps: unknown[] = [];
+    let turnChecklist: Array<{ title: string; status: string }> = [];
     let lastCmd = "";
 
     try {
@@ -1088,6 +1089,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                   summary: String(res.summary || ""),
                 },
               });
+            } else if (name === "update_steps" && Array.isArray(res.steps)) {
+              turnChecklist = (res.steps as Array<{ title?: unknown; status?: unknown }>).map((st) => ({
+                title: String(st?.title || ""),
+                status: String(st?.status || "pending"),
+              }));
+              this.view?.webview.postMessage({ type: "stepsUpdated", steps: turnChecklist });
             } else if (name === "list_artifacts") {
               const arts = (res.artifacts as Array<{ filename: string }>) || [];
               turnSteps.push({
@@ -1170,10 +1177,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       );
 
       this.history = result.updatedHistory;
+      if (turnChecklist.length > 0) {
+        turnChecklist = turnChecklist.map((st) =>
+          st.status === "in_progress" ? { ...st, status: "done" } : st,
+        );
+      }
       const elapsed = Math.max(1, Math.round((Date.now() - turnStart) / 1000));
       const workMeta = {
         label: (turnSteps.length > 0 ? "Worked for " : "Thought for ") + elapsed + "s",
         steps: turnSteps,
+        ...(turnChecklist.length > 0 ? { checklist: turnChecklist } : {}),
       };
       const msgTs = Date.now();
       this.uiMessages.push({ role: "assistant", text: result.reply, workMeta, timestamp: msgTs });
@@ -1182,6 +1195,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         type: "assistantReply",
         text: result.reply,
         timestamp: msgTs,
+        ...(turnChecklist.length > 0 ? { checklist: turnChecklist } : {}),
       });
       if (getNotificationSettings(this.context).notifyOnComplete) {
         this.view?.webview.postMessage({

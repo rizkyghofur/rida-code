@@ -210,6 +210,7 @@ export interface ConversationMessage {
   workMeta?: {
     label: string;
     steps: unknown[];
+    checklist?: Array<{ title: string; status: string }>;
   };
 }
 
