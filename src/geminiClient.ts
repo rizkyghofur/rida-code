@@ -22,8 +22,8 @@ export interface AgentCallbacks {
 }
 
 const SYSTEM_INSTRUCTION = `You are RiDa Code, an expert AI coding agent inside VS Code.
-You have tools to read_file (with optional startLine/endLine for large files), write_file, edit_file, list_dir, run_command, browser_fetch, generate_image, generate_pdf, write_artifact, and list_artifacts.
-Use write_artifact (NOT write_file) whenever the user asks for reports, audits, summaries, implementation plans, or standalone .md files meant for the conversation rather than the project repository. Always pass concise title and summary to write_artifact, use generate_pdf when the user requests a PDF report/document, and use list_artifacts/read_file when revising earlier conversation artifacts.
+You have tools to read_file (with optional startLine/endLine for large files), write_file, edit_file, list_dir, run_command, browser_fetch, generate_image (supports referenceImagePath and aspectRatio), generate_pdf, generate_office (docx/xlsx/pptx), write_artifact, and list_artifacts.
+Only generate documents/images/PDF/Office files or diagrams (svg/mermaid code blocks) when requested by the user prompt. Use write_artifact (NOT write_file) for standalone conversation reports/plans, generate_pdf for PDFs, generate_office for Word/Excel/PowerPoint files, and list_artifacts/read_file when revising earlier artifacts.
 Always inspect relevant files before editing. Keep responses concise, accurate, and actionable.`;
 
 export async function runGeminiAgentTurn(

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as zlib from 'zlib';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { callMcpToolStdio } from './mcpClient';
@@ -20,7 +21,7 @@ function describeToolAction(name: string, args: Record<string, unknown>): string
   if (name === 'write_file' || name === 'edit_file' || name === 'read_file') {
     return `${name}: ${String(args.path || '')}`;
   }
-  if (name === 'generate_image' || name === 'generate_pdf') {
+  if (name === 'generate_image' || name === 'generate_pdf' || name === 'generate_office') {
     return `${name}: ${String(args.outputPath || args.filename || '')}`;
   }
   if (name === 'browser_fetch') {
@@ -39,7 +40,7 @@ function resolveToolMode(
   policy?: AgentPolicy
 ): 'Allow' | 'Ask' | 'Deny' {
   const effectiveName =
-    (name === 'generate_image' || name === 'generate_pdf') &&
+    (name === 'generate_image' || name === 'generate_pdf' || name === 'generate_office') &&
     typeof args.outputPath === 'string' &&
     args.outputPath.trim().length > 0
       ? 'write_file'
@@ -62,57 +63,88 @@ function resolveToolMode(
 function buildSimplePdf(title: string, bodyText: string): Buffer {
   const esc = (s: string) =>
     s.replace(/[^\x20-\x7E]/g, ' ').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-  const styledLines: Array<{ text: string; bold: boolean; size: number }> = [];
-  if (title.trim()) {
-    styledLines.push({ text: title.trim(), bold: true, size: 15 });
-    styledLines.push({ text: '', bold: false, size: 10 });
+  const xmlClean = (s: string) => s.replace(/[`*_]/g, '').trimEnd();
+
+  interface PdfRow {
+    kind: 'text' | 'table' | 'hr';
+    text?: string;
+    bold?: boolean;
+    size?: number;
+    cells?: string[];
+    isHeader?: boolean;
   }
-  for (const rawLine of bodyText.split(/\r?\n/)) {
+  const rows: PdfRow[] = [];
+  if (title.trim()) {
+    rows.push({ kind: 'text', text: title.trim(), bold: true, size: 15 });
+    rows.push({ kind: 'hr' });
+  }
+  const rawLines = bodyText.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i];
+    const trim = rawLine.trim();
+    if (/^\|.*\|$/.test(trim)) {
+      if (/^\|[\s:|-]+\|$/.test(trim)) continue;
+      const cells = trim.slice(1, -1).split('|').map((c) => xmlClean(c.trim()));
+      const isHeader = i + 1 < rawLines.length && /^\|[\s:|-]+\|$/.test(rawLines[i + 1].trim());
+      rows.push({ kind: 'table', cells, isHeader });
+      continue;
+    }
+    if (/^---+$/.test(trim)) {
+      rows.push({ kind: 'hr' });
+      continue;
+    }
     const headingMatch = rawLine.match(/^(#{1,3})\s+(.*)$/);
     const bold = Boolean(headingMatch);
     const size = headingMatch ? (headingMatch[1].length === 1 ? 13 : 11.5) : 10;
-    const clean = (headingMatch ? headingMatch[2] : rawLine).replace(/[`*_]/g, '').trimEnd();
+    const bulletMatch = !headingMatch && rawLine.match(/^\s*[-*]\s+(.*)$/);
+    const clean = bulletMatch ? `- ${xmlClean(bulletMatch[1])}` : xmlClean(headingMatch ? headingMatch[2] : rawLine);
     if (!clean) {
-      styledLines.push({ text: '', bold: false, size: 10 });
+      rows.push({ kind: 'text', text: '', bold: false, size: 10 });
       continue;
     }
     const maxChars = bold ? 72 : 88;
-    for (let i = 0; i < clean.length; i += maxChars) {
-      styledLines.push({ text: clean.slice(i, i + maxChars), bold, size });
+    for (let c = 0; c < clean.length; c += maxChars) {
+      rows.push({ kind: 'text', text: clean.slice(c, c + maxChars), bold, size });
     }
   }
   const perPage = 46;
-  const pages: Array<typeof styledLines> = [];
-  for (let i = 0; i < Math.max(1, styledLines.length); i += perPage) {
-    pages.push(styledLines.slice(i, i + perPage));
+  const pages: PdfRow[][] = [];
+  for (let i = 0; i < Math.max(1, rows.length); i += perPage) {
+    pages.push(rows.slice(i, i + perPage));
   }
 
-  const objects: string[] = [];
+  const objects: string[] = ['', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>'];
   const pageKids: string[] = [];
-  objects.push(''); // placeholder 1: Catalog
-  objects.push(''); // placeholder 2: Pages
-  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
 
-  pages.forEach((pageLines, idx) => {
+  pages.forEach((pageRows, idx) => {
     const pageNum = 5 + idx * 2;
     const contentNum = pageNum + 1;
     pageKids.push(`${pageNum} 0 R`);
-    const cmds = ['BT'];
+    const cmds: string[] = [];
     let y = 785;
-    for (const ln of pageLines) {
-      if (ln.text) {
-        cmds.push(`/${ln.bold ? 'F2' : 'F1'} ${ln.size} Tf`);
-        cmds.push(`1 0 0 1 50 ${y} Tm`);
-        cmds.push(`(${esc(ln.text)}) Tj`);
+    for (const r of pageRows) {
+      if (r.kind === 'hr') {
+        cmds.push(`0.75 w 50 ${y + 4} m 545 ${y + 4} l S`);
+        y -= 10;
+      } else if (r.kind === 'table' && r.cells && r.cells.length > 0) {
+        const colW = Math.floor(495 / r.cells.length);
+        cmds.push(`0.4 w 50 ${y - 4} 495 16 re S`);
+        r.cells.forEach((cell, ci) => {
+          const cx = 54 + ci * colW;
+          if (ci > 0) cmds.push(`${50 + ci * colW} ${y - 4} m ${50 + ci * colW} ${y + 12} l S`);
+          const clipped = cell.slice(0, Math.max(4, Math.floor(colW / 5.5)));
+          cmds.push(`BT /${r.isHeader ? 'F2' : 'F1'} 9 Tf 1 0 0 1 ${cx} ${y} Tm (${esc(clipped)}) Tj ET`);
+        });
+        y -= 16;
+      } else if (r.text) {
+        cmds.push(`BT /${r.bold ? 'F2' : 'F1'} ${r.size || 10} Tf 1 0 0 1 50 ${y} Tm (${esc(r.text)}) Tj ET`);
+        y -= r.bold ? 16 : 14;
+      } else {
+        y -= 10;
       }
-      y -= ln.bold ? 16 : 14;
     }
-    cmds.push('ET');
     const stream = cmds.join('\n');
-    objects.push(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNum} 0 R >>`
-    );
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNum} 0 R >>`);
     objects.push(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);
   });
 
@@ -128,7 +160,6 @@ function buildSimplePdf(title: string, bodyText: string): Buffer {
     chunks.push(entry);
     bytePos += Buffer.byteLength(entry, 'latin1');
   });
-
   const xrefOffset = bytePos;
   chunks.push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
   for (let i = 1; i <= objects.length; i++) {
@@ -136,6 +167,190 @@ function buildSimplePdf(title: string, bodyText: string): Buffer {
   }
   chunks.push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
   return Buffer.from(chunks.join(''), 'latin1');
+}
+
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(entries: Array<{ name: string; content: string }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const e of entries) {
+    const nameBuf = Buffer.from(e.name, 'utf8');
+    const rawBuf = Buffer.from(e.content, 'utf8');
+    const compBuf = zlib.deflateRawSync(rawBuf);
+    const crc = crc32(rawBuf);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0, 6);
+    lh.writeUInt16LE(8, 8);
+    lh.writeUInt16LE(0, 10);
+    lh.writeUInt16LE(0, 12);
+    lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(compBuf.length, 18);
+    lh.writeUInt32LE(rawBuf.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    lh.writeUInt16LE(0, 28);
+    localParts.push(lh, nameBuf, compBuf);
+
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(0, 8);
+    ch.writeUInt16LE(8, 10);
+    ch.writeUInt16LE(0, 12);
+    ch.writeUInt16LE(0, 14);
+    ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(compBuf.length, 20);
+    ch.writeUInt32LE(rawBuf.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt16LE(0, 30);
+    ch.writeUInt16LE(0, 32);
+    ch.writeUInt16LE(0, 34);
+    ch.writeUInt16LE(0, 36);
+    ch.writeUInt32LE(0, 38);
+    ch.writeUInt32LE(offset, 42);
+    centralParts.push(ch, nameBuf);
+    offset += lh.length + nameBuf.length + compBuf.length;
+  }
+  const cdBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+function xmlEsc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function buildDocxBuffer(title: string, bodyText: string): Buffer {
+  const paras: string[] = [];
+  if (title.trim()) {
+    paras.push(`<w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>${xmlEsc(title.trim())}</w:t></w:r></w:p>`);
+  }
+  for (const ln of bodyText.split(/\r?\n/)) {
+    const h = ln.match(/^#{1,3}\s+(.*)$/);
+    if (h) {
+      paras.push(`<w:p><w:r><w:rPr><w:b/><w:sz w:val="26"/></w:rPr><w:t>${xmlEsc(h[1].replace(/[`*_]/g, ''))}</w:t></w:r></w:p>`);
+    } else {
+      paras.push(`<w:p><w:r><w:t xml:space="preserve">${xmlEsc(ln.replace(/[`*_]/g, ''))}</w:t></w:r></w:p>`);
+    }
+  }
+  const docXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paras.join('')}</w:body></w:document>`;
+  return buildZipBuffer([
+    { name: '[Content_Types].xml', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>' },
+    { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>' },
+    { name: 'word/document.xml', content: docXml }
+  ]);
+}
+
+function buildXlsxBuffer(title: string, bodyText: string): Buffer {
+  const rawLines = bodyText.split(/\r?\n/).filter((l) => l.trim().length > 0 && !/^\|[\s:|-]+\|$/.test(l.trim()));
+  const rows: string[][] = rawLines.map((ln) => {
+    const t = ln.trim();
+    if (/^\|.*\|$/.test(t)) return t.slice(1, -1).split('|').map((c) => c.trim());
+    if (t.includes('\t')) return t.split('\t').map((c) => c.trim());
+    if (t.includes(',')) return t.split(',').map((c) => c.trim());
+    return [t];
+  });
+  const colName = (idx: number) => {
+    let s = '';
+    let n = idx + 1;
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      s = String.fromCharCode(65 + rem) + s;
+      n = Math.floor((n - 1) / 26);
+    }
+    return s;
+  };
+  const rowXml = rows.map((cells, rIdx) => {
+    const cXml = cells.map((val, cIdx) => {
+      const ref = `${colName(cIdx)}${rIdx + 1}`;
+      if (val !== '' && !Number.isNaN(Number(val))) {
+        return `<c r="${ref}"><v>${Number(val)}</v></c>`;
+      }
+      return `<c r="${ref}" t="inlineStr"><is><t>${xmlEsc(val)}</t></is></c>`;
+    }).join('');
+    return `<row r="${rIdx + 1}">${cXml}</row>`;
+  }).join('');
+  const sheetName = xmlEsc((title || 'Sheet1').slice(0, 28) || 'Sheet1');
+  return buildZipBuffer([
+    { name: '[Content_Types].xml', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.worksheet+xml"/></Types>' },
+    { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+    { name: 'xl/workbook.xml', content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${sheetName}" sheetId="1" r:id="rId1"/></sheets></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>' },
+    { name: 'xl/worksheets/sheet1.xml', content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXml}</sheetData></worksheet>` }
+  ]);
+}
+
+function buildPptxBuffer(title: string, bodyText: string): Buffer {
+  const sections = bodyText.split(/\n---+\n|\n(?=##\s+)/).map((s) => s.trim()).filter(Boolean);
+  if (sections.length === 0) sections.push(title || 'Presentation');
+  const entries: Array<{ name: string; content: string }> = [
+    { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>' },
+    { name: 'ppt/slideLayouts/slideLayout1.xml', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank"><p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sldLayout>' },
+    { name: 'ppt/slideMasters/slideMaster1.xml', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>' },
+    { name: 'ppt/slideMasters/_rels/slideMaster1.xml.rels', content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>' },
+  ];
+  const slideRels: string[] = [];
+  const slideIds: string[] = [];
+  const typeOverrides: string[] = [
+    '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>',
+    '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>',
+    '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
+  ];
+  sections.forEach((sec, idx) => {
+    const num = idx + 1;
+    const lines = sec.split(/\r?\n/);
+    const heading = (lines[0] || '').replace(/^#+\s*/, '') || title || `Slide ${num}`;
+    const bullets = lines.slice(1).map((l) => l.replace(/[`*_]/g, '').trim()).filter(Boolean);
+    const paras = [
+      `<a:p><a:r><a:rPr lang="en-US" sz="2800" b="1"/><a:t>${xmlEsc(heading)}</a:t></a:r></a:p>`,
+      ...bullets.map((b) => `<a:p><a:r><a:rPr lang="en-US" sz="1800"/><a:t>${xmlEsc(b)}</a:t></a:r></a:p>`)
+    ].join('');
+    entries.push({
+      name: `ppt/slides/slide${num}.xml`,
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Content"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="457200"/><a:ext cx="8229600" cy="5943600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>${paras}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+    });
+    entries.push({
+      name: `ppt/slides/_rels/slide${num}.xml.rels`,
+      content: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>'
+    });
+    slideRels.push(`<Relationship Id="rId${num + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${num}.xml"/>`);
+    slideIds.push(`<p:sldId id="${256 + idx}" r:id="rId${num + 1}"/>`);
+    typeOverrides.push(`<Override PartName="/ppt/slides/slide${num}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`);
+  });
+  entries.push({
+    name: '[Content_Types].xml',
+    content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${typeOverrides.join('')}</Types>`
+  });
+  entries.push({
+    name: 'ppt/presentation.xml',
+    content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${slideIds.join('')}</p:sldIdLst><p:sldSz cx="9144000" cy="6858000" type="screen4x3"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`
+  });
+  entries.push({
+    name: 'ppt/_rels/presentation.xml.rels',
+    content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>${slideRels.join('')}</Relationships>`
+  });
+  return buildZipBuffer(entries);
 }
 
 function matchesDomainPattern(urlStr: string, pattern: string): boolean {
@@ -197,13 +412,15 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'edit_file',
-        description: 'Replace an exact target string in a file with replacement text.',
+        description: 'Replace an exact target string (with automatic CRLF/LF normalization) or optional 1-based startLine/endLine range in a file.',
         parameters: {
           type: 'OBJECT',
           properties: {
             path: { type: 'STRING', description: 'Relative or absolute path to the file.' },
             target: { type: 'STRING', description: 'Exact text to replace.' },
-            replacement: { type: 'STRING', description: 'Replacement text.' }
+            replacement: { type: 'STRING', description: 'Replacement text.' },
+            startLine: { type: 'INTEGER', description: 'Optional 1-based fallback start line if exact text differs slightly.' },
+            endLine: { type: 'INTEGER', description: 'Optional 1-based fallback end line.' }
           },
           required: ['path', 'target', 'replacement']
         }
@@ -255,11 +472,13 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'generate_image',
-        description: 'Generate an image from a text prompt using Gemini Nano Banana and save it to conversation artifact storage (or a workspace outputPath if requested).',
+        description: 'Generate or edit an image using Gemini Nano Banana (supports text-to-image, referenceImagePath image-to-image, and aspectRatio) and save to conversation artifacts (or workspace outputPath if requested).',
         parameters: {
           type: 'OBJECT',
           properties: {
-            prompt: { type: 'STRING', description: 'Detailed image generation prompt.' },
+            prompt: { type: 'STRING', description: 'Detailed image generation or editing prompt.' },
+            referenceImagePath: { type: 'STRING', description: 'Optional path to an existing/attached image for image-to-image editing.' },
+            aspectRatio: { type: 'STRING', description: 'Optional aspect ratio (1:1, 16:9, 9:16, 4:3, 3:4).' },
             outputPath: { type: 'STRING', description: 'Optional relative path in workspace. Omit to store in conversation artifacts.' }
           },
           required: ['prompt']
@@ -267,16 +486,31 @@ export const GEMINI_TOOLS = [
       },
       {
         name: 'generate_pdf',
-        description: 'Generate a formatted PDF document and save it to conversation artifact storage (or workspace outputPath if requested).',
+        description: 'Generate a formatted PDF document (supports headings, bullet lists, tables, dividers) and save it to conversation artifact storage (or workspace outputPath if requested).',
         parameters: {
           type: 'OBJECT',
           properties: {
             filename: { type: 'STRING', description: 'PDF filename (e.g. report.pdf).' },
             title: { type: 'STRING', description: 'Document title shown at top of PDF and on the Artifact card.' },
-            content: { type: 'STRING', description: 'Markdown or plain text body content for the PDF.' },
+            content: { type: 'STRING', description: 'Markdown (headings, tables, lists) or plain text body content.' },
             outputPath: { type: 'STRING', description: 'Optional relative path in workspace. Omit to store in conversation artifacts.' }
           },
           required: ['content']
+        }
+      },
+      {
+        name: 'generate_office',
+        description: 'Generate a native Office file (.docx, .xlsx, or .pptx) and save it to conversation artifact storage (or workspace outputPath if requested).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            format: { type: 'STRING', description: 'Target format: docx, xlsx, or pptx.' },
+            filename: { type: 'STRING', description: 'Optional filename (e.g. summary.docx, budget.xlsx, deck.pptx).' },
+            title: { type: 'STRING', description: 'Document/sheet/deck title.' },
+            content: { type: 'STRING', description: 'Markdown paragraphs (docx), CSV/markdown table rows (xlsx), or ---/## separated slides (pptx).' },
+            outputPath: { type: 'STRING', description: 'Optional relative path in workspace. Omit to store in conversation artifacts.' }
+          },
+          required: ['format', 'content']
         }
       },
       {
@@ -423,17 +657,41 @@ export async function executeTool(
         const original = await fs.promises.readFile(filePath, 'utf8');
         const target = String(args.target ?? '');
         const replacement = String(args.replacement ?? '');
-        if (!original.includes(target)) {
+        const hasCrlf = original.includes('\r\n');
+        let updated: string | null = null;
+        if (target && original.includes(target)) {
+          const occurrences = original.split(target).length - 1;
+          if (occurrences > 1) {
+            return {
+              success: false,
+              error: `Target text appears ${occurrences} times. Provide more surrounding context or startLine/endLine.`
+            };
+          }
+          updated = original.replace(target, replacement);
+        } else if (target) {
+          const normOrig = original.replace(/\r\n/g, '\n');
+          const normTarget = target.replace(/\r\n/g, '\n');
+          const normRepl = replacement.replace(/\r\n/g, '\n');
+          if (normOrig.includes(normTarget)) {
+            const occurrences = normOrig.split(normTarget).length - 1;
+            if (occurrences === 1) {
+              const normUpdated = normOrig.replace(normTarget, normRepl);
+              updated = hasCrlf ? normUpdated.replace(/\n/g, '\r\n') : normUpdated;
+            }
+          }
+        }
+        if (updated === null && args.startLine !== undefined) {
+          const eol = hasCrlf ? '\r\n' : '\n';
+          const lines = original.split(/\r?\n/);
+          const s = Math.max(1, Number(args.startLine));
+          const e = Math.max(s, Math.min(lines.length, Number(args.endLine || s)));
+          const replLines = replacement.split(/\r?\n/);
+          lines.splice(s - 1, e - s + 1, ...replLines);
+          updated = lines.join(eol);
+        }
+        if (updated === null) {
           return { success: false, error: 'Target text not found in file.' };
         }
-        const occurrences = original.split(target).length - 1;
-        if (occurrences > 1) {
-          return {
-            success: false,
-            error: `Target text appears ${occurrences} times. Provide more surrounding context to make it unique.`
-          };
-        }
-        const updated = original.replace(target, replacement);
         await fs.promises.writeFile(filePath, updated, 'utf8');
         const added = replacement.split('\n').length;
         const removed = target.split('\n').length;
@@ -561,12 +819,27 @@ export async function executeTool(
         if (!apiKey) {
           return { success: false, error: 'Gemini API Key is required for image generation.' };
         }
-        const imgPrompt = String(args.prompt || '');
+        const aspectRatio = typeof args.aspectRatio === 'string' ? args.aspectRatio.trim() : '';
+        const imgPrompt = aspectRatio ? `${String(args.prompt || '')}\n[Aspect ratio: ${aspectRatio}]` : String(args.prompt || '');
+        const refImgInput = typeof args.referenceImagePath === 'string' ? args.referenceImagePath.trim() : '';
         const customOut = typeof args.outputPath === 'string' ? args.outputPath.trim() : '';
         const defaultName = `generated_${Date.now()}.png`;
         const outPath = !customOut && artifactDir
           ? path.join(artifactDir, defaultName)
           : resolveWorkspacePath(customOut || defaultName);
+
+        const partsOut: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+        if (refImgInput) {
+          const refPath = resolveReadablePath(refImgInput, artifactDir);
+          if (fs.existsSync(refPath)) {
+            const ext = path.extname(refPath).toLowerCase();
+            const mimeMap: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+            const refMime = mimeMap[ext] || 'image/png';
+            const refBuf = await fs.promises.readFile(refPath);
+            partsOut.push({ inlineData: { mimeType: refMime, data: refBuf.toString('base64') } });
+          }
+        }
+        partsOut.push({ text: imgPrompt });
 
         let imageModel = 'gemini-2.5-flash-image';
         try {
@@ -597,7 +870,7 @@ export async function executeTool(
           headers: { 'Content-Type': 'application/json' },
           signal,
           body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: imgPrompt }] }],
+            contents: [{ role: 'user', parts: partsOut }],
             generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
           })
         });
@@ -640,6 +913,38 @@ export async function executeTool(
           title,
           summary: plain.length > 160 ? plain.slice(0, 157) + '...' : plain,
           isPdf: true
+        };
+      }
+
+      case 'generate_office': {
+        const fmt = String(args.format || 'docx').toLowerCase().replace(/^\./, '');
+        if (fmt !== 'docx' && fmt !== 'xlsx' && fmt !== 'pptx') {
+          return { success: false, error: `Unsupported format "${fmt}". Use docx, xlsx, or pptx.` };
+        }
+        const customOut = typeof args.outputPath === 'string' ? args.outputPath.trim() : '';
+        const rawName = path.basename(String(args.filename || customOut || `document_${Date.now()}.${fmt}`));
+        const safeName = rawName.toLowerCase().endsWith(`.${fmt}`) ? rawName : `${rawName}.${fmt}`;
+        const outPath = !customOut && artifactDir
+          ? path.join(artifactDir, safeName)
+          : resolveWorkspacePath(customOut || safeName);
+        const title = String(args.title || safeName.replace(/\.[^.]+$/, '')).trim();
+        const bodyContent = String(args.content || '');
+        const buf = fmt === 'xlsx'
+          ? buildXlsxBuffer(title, bodyContent)
+          : fmt === 'pptx'
+            ? buildPptxBuffer(title, bodyContent)
+            : buildDocxBuffer(title, bodyContent);
+        await fs.promises.mkdir(path.dirname(outPath), { recursive: true });
+        await fs.promises.writeFile(outPath, buf);
+        const plain = bodyContent.replace(/[#`*_>]/g, '').replace(/\s+/g, ' ').trim();
+        return {
+          success: true,
+          path: outPath,
+          filename: path.basename(outPath),
+          title,
+          summary: plain.length > 160 ? plain.slice(0, 157) + '...' : plain,
+          format: fmt,
+          isOffice: true
         };
       }
 
