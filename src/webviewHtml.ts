@@ -1409,6 +1409,25 @@ export function getWebviewHtml(
     let streamingText = '';
     let userMsgCounter = 0;
 
+    function cleanErrorForDisplay(raw) {
+      const str = String(raw || '').trim();
+      const objIdx = str.indexOf('{');
+      const arrIdx = str.indexOf('[');
+      const jsonIdx = objIdx >= 0 && arrIdx >= 0 ? Math.min(objIdx, arrIdx) : Math.max(objIdx, arrIdx);
+      if (jsonIdx >= 0) {
+        try {
+          const parsed = JSON.parse(str.slice(jsonIdx));
+          const item = Array.isArray(parsed) ? parsed[0] : parsed;
+          const m = (item && item.error && item.error.message) || (item && item.message);
+          if (m && typeof m === 'string') return m.replace(/\\s+/g, ' ').trim();
+        } catch {
+          const prefix = str.slice(0, jsonIdx).replace(/:\\s*$/, '').trim();
+          if (prefix) return prefix;
+        }
+      }
+      return str;
+    }
+
     function addMessage(role, text, msgAttachments) {
       if (welcomeScreen) welcomeScreen.style.display = 'none';
       if (role === 'user') {
@@ -1514,18 +1533,7 @@ export function getWebviewHtml(
       }
       if (role === 'error') {
         const raw = String(text || '');
-        let cleanMsg = raw;
-        const jsonIdx = raw.indexOf('{');
-        if (jsonIdx >= 0) {
-          try {
-            const parsed = JSON.parse(raw.slice(jsonIdx));
-            if (parsed && parsed.error && parsed.error.message) {
-              cleanMsg = parsed.error.message;
-            }
-          } catch {
-            // Keep raw message
-          }
-        }
+        const cleanMsg = cleanErrorForDisplay(raw);
         const wrap = document.createElement('div');
         wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:flex-start;';
         const div = document.createElement('div');
@@ -2816,19 +2824,21 @@ export function getWebviewHtml(
             conversationStepsMode = msg.appearance.conversationSteps || 'Default';
           }
           break;
-        case 'systemNotify':
+        case 'systemNotify': {
+          const notifyBody = cleanErrorForDisplay(msg.body || '').slice(0, 180);
           if (typeof Notification !== 'undefined') {
             if (Notification.permission === 'granted') {
-              new Notification(msg.title || 'RiDa Code', { body: msg.body || '' });
+              new Notification(msg.title || 'RiDa Code', { body: notifyBody });
             } else if (Notification.permission === 'default') {
               Notification.requestPermission().then((perm) => {
                 if (perm === 'granted') {
-                  new Notification(msg.title || 'RiDa Code', { body: msg.body || '' });
+                  new Notification(msg.title || 'RiDa Code', { body: notifyBody });
                 }
               }).catch(() => {});
             }
           }
           break;
+        }
         case 'apiKeyStatus':
           if (msg.pcName) pcName = msg.pcName;
           updateWelcome(Boolean(msg.hasKey));
