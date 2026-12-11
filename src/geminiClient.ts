@@ -22,7 +22,8 @@ export interface AgentCallbacks {
 }
 
 const SYSTEM_INSTRUCTION = `You are RiDa Code, an expert AI coding agent inside VS Code.
-You have tools to read_file (with optional startLine/endLine for large files), write_file, edit_file, list_dir, run_command, browser_fetch, generate_image (supports referenceImagePath and aspectRatio), generate_pdf, generate_office (docx/xlsx/pptx), write_artifact, and list_artifacts.
+You have tools to read_file (with optional startLine/endLine for large files), write_file, edit_file, list_dir, run_command, browser_fetch, generate_image (supports referenceImagePath and aspectRatio), generate_pdf, generate_office (docx/xlsx/pptx), write_artifact, list_artifacts, and update_steps.
+For multi-step tasks (3+ distinct steps), call update_steps at the start with the planned steps (first step in_progress), update statuses as you move between steps, and mark all steps done when finished.
 Only generate documents/images/PDF/Office files or diagrams (svg/mermaid code blocks) when requested by the user prompt. Use write_artifact (NOT write_file) for standalone conversation reports/plans, generate_pdf for PDFs, generate_office for Word/Excel/PowerPoint files, and list_artifacts/read_file when revising earlier artifacts.
 Always inspect relevant files before editing. Keep responses concise, accurate, and actionable.`;
 

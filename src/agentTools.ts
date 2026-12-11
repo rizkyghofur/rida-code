@@ -559,6 +559,28 @@ export const GEMINI_TOOLS = [
           type: 'OBJECT',
           properties: {}
         }
+      },
+      {
+        name: 'update_steps',
+        description: 'Display or update a live step-by-step checklist card above the activity log during multi-step tasks (3+ steps).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            steps: {
+              type: 'ARRAY',
+              description: 'Ordered checklist items with title and status (pending, in_progress, done, skipped, failed).',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  title: { type: 'STRING', description: 'Short imperative step title (2-6 words).' },
+                  status: { type: 'STRING', description: 'One of: pending, in_progress, done, skipped, failed.' }
+                },
+                required: ['title', 'status']
+              }
+            }
+          },
+          required: ['steps']
+        }
       }
     ]
   }
@@ -975,6 +997,11 @@ export async function executeTool(
             .filter((e) => e.isFile())
             .map((e) => ({ filename: e.name, path: path.join(artifactDir, e.name) }))
         };
+      }
+
+      case 'update_steps': {
+        const steps = Array.isArray(args.steps) ? args.steps : [];
+        return { success: true, steps };
       }
 
       case 'call_mcp_tool': {
