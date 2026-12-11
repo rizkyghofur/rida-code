@@ -1428,7 +1428,7 @@ export function getWebviewHtml(
       return str;
     }
 
-    function addMessage(role, text, msgAttachments) {
+    function addMessage(role, text, msgAttachments, msgOpts) {
       if (welcomeScreen) welcomeScreen.style.display = 'none';
       if (role === 'user') {
         const idx = userMsgCounter++;
@@ -1545,17 +1545,19 @@ export function getWebviewHtml(
         copyErrBtn.className = 'ghost-btn';
         copyErrBtn.textContent = 'Copy error';
         copyErrBtn.onclick = () => navigator.clipboard?.writeText(raw);
-        const retryBtn = document.createElement('button');
-        retryBtn.className = 'ghost-btn';
-        retryBtn.textContent = 'Retry';
-        retryBtn.onclick = () => {
-          wrap.remove();
-          setBusyState(true);
-          showThinking();
-          vscode.postMessage({ type: 'retryLastTurn' });
-        };
         actions.appendChild(copyErrBtn);
-        actions.appendChild(retryBtn);
+        if (!(msgOpts && msgOpts.noRetry)) {
+          const retryBtn = document.createElement('button');
+          retryBtn.className = 'ghost-btn';
+          retryBtn.textContent = 'Retry';
+          retryBtn.onclick = () => {
+            wrap.remove();
+            setBusyState(true);
+            showThinking();
+            vscode.postMessage({ type: 'retryLastTurn' });
+          };
+          actions.appendChild(retryBtn);
+        }
         wrap.appendChild(div);
         wrap.appendChild(actions);
         messagesEl.appendChild(wrap);
@@ -3112,7 +3114,7 @@ export function getWebviewHtml(
           removeThinking();
           streamingEl = null;
           streamingText = '';
-          addMessage('error', msg.error);
+          addMessage('error', msg.error, undefined, { noRetry: Boolean(msg.noRetry) });
           break;
         case 'turnComplete':
           setBusyState(false);
