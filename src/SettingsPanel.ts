@@ -356,6 +356,50 @@ export class SettingsPanel {
       padding: 5px 10px;
       font-size: 12px;
     }
+    .preset-wrap { position: relative; }
+    .preset-trigger {
+      min-width: 148px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: rgba(255,255,255,0.06);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .preset-trigger:hover { background: rgba(255,255,255,0.1); }
+    .preset-menu {
+      display: none;
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      width: 340px;
+      background: #232326;
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+      padding: 6px;
+      z-index: 60;
+    }
+    .preset-menu.open { display: block; }
+    .preset-opt {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .preset-opt:hover { background: rgba(255,255,255,0.06); }
+    .preset-opt-title { font-size: 13px; font-weight: 500; color: var(--fg); }
+    .preset-opt-desc { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.35; }
+    .preset-opt-check { font-size: 13px; color: var(--fg); width: 16px; text-align: right; flex-shrink: 0; }
     .page { display: none; }
     .page.active { display: block; }
   </style>
@@ -394,13 +438,36 @@ export class SettingsPanel {
           <div>
             <div style="font-weight:500;">Permission preset</div>
             <div style="color:var(--muted);font-size:12px;">Controls the actions the agent can take.</div>
-            <div id="presetDesc" style="color:var(--accent);font-size:11px;margin-top:4px;"></div>
           </div>
-          <select id="presetSelect">
-            <option value="Turbo">Turbo — Auto-approve all file, terminal, and tool actions</option>
-            <option value="Balanced">Balanced — Auto-approve file edits; ask before running terminal commands</option>
-            <option value="Strict">Strict — Ask confirmation before file writes, edits, terminal, and MCP tools</option>
-          </select>
+          <div class="preset-wrap" id="presetWrap">
+            <button type="button" class="preset-trigger" id="presetTrigger">
+              <span id="presetLabel">Turbo</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.7;"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div class="preset-menu" id="presetMenu">
+              <div class="preset-opt" data-preset="Strict">
+                <div>
+                  <div class="preset-opt-title">Strict</div>
+                  <div class="preset-opt-desc">Ask confirmation before file writes, edits, terminal, and MCP actions.</div>
+                </div>
+                <span class="preset-opt-check"></span>
+              </div>
+              <div class="preset-opt" data-preset="Balanced">
+                <div>
+                  <div class="preset-opt-title">Balanced</div>
+                  <div class="preset-opt-desc">Auto-approve file edits; ask before running terminal commands.</div>
+                </div>
+                <span class="preset-opt-check"></span>
+              </div>
+              <div class="preset-opt" data-preset="Turbo">
+                <div>
+                  <div class="preset-opt-title">Turbo</div>
+                  <div class="preset-opt-desc">Run all commands and tool actions without restrictions.</div>
+                </div>
+                <span class="preset-opt-check">✓</span>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="setting-row">
           <div>
@@ -625,24 +692,40 @@ export class SettingsPanel {
       vscode.postMessage({ type: 'saveApiKey', apiKey: val });
       document.getElementById('settingsApiKey').value = '';
     };
-    const PRESET_DESCS = {
-      Turbo: 'Turbo: Semua aksi baca/tulis file, terminal, fetch URL, dan MCP dijalankan otomatis tanpa konfirmasi.',
-      Balanced: 'Balanced: Edit file & baca data berjalan otomatis; perintah terminal (run_command) meminta izin.',
-      Strict: 'Strict: Menulis/mengedit file, menjalankan terminal, dan memanggil MCP tool selalu meminta konfirmasi.'
-    };
     const PRESET_DEFAULTS = {
       Turbo: { read_file: 'Allow', write_file: 'Allow', edit_file: 'Allow', run_command: 'Allow', browser_fetch: 'Allow', call_mcp_tool: 'Allow' },
       Balanced: { read_file: 'Allow', write_file: 'Allow', edit_file: 'Allow', run_command: 'Ask', browser_fetch: 'Allow', call_mcp_tool: 'Allow' },
       Strict: { read_file: 'Allow', write_file: 'Ask', edit_file: 'Ask', run_command: 'Ask', browser_fetch: 'Allow', call_mcp_tool: 'Ask' }
     };
-    document.getElementById('presetSelect').onchange = (e) => {
-      const preset = e.target.value;
-      document.getElementById('presetDesc').textContent = PRESET_DESCS[preset] || '';
-      vscode.postMessage({
-        type: 'updateGeneral',
-        patch: { permissionPreset: preset, toolPermissions: PRESET_DEFAULTS[preset] || PRESET_DEFAULTS.Turbo }
+    const presetWrap = document.getElementById('presetWrap');
+    const presetTrigger = document.getElementById('presetTrigger');
+    const presetLabel = document.getElementById('presetLabel');
+    const presetMenu = document.getElementById('presetMenu');
+    function setPresetUI(preset) {
+      presetLabel.textContent = preset || 'Turbo';
+      presetMenu.querySelectorAll('.preset-opt').forEach((opt) => {
+        opt.querySelector('.preset-opt-check').textContent = opt.dataset.preset === preset ? '✓' : '';
       });
+    }
+    presetTrigger.onclick = (e) => {
+      e.stopPropagation();
+      presetMenu.classList.toggle('open');
     };
+    presetMenu.querySelectorAll('.preset-opt').forEach((opt) => {
+      opt.onclick = (e) => {
+        e.stopPropagation();
+        const preset = opt.dataset.preset;
+        setPresetUI(preset);
+        presetMenu.classList.remove('open');
+        vscode.postMessage({
+          type: 'updateGeneral',
+          patch: { permissionPreset: preset, toolPermissions: PRESET_DEFAULTS[preset] || PRESET_DEFAULTS.Turbo }
+        });
+      };
+    });
+    document.addEventListener('click', (e) => {
+      if (!presetWrap.contains(e.target)) presetMenu.classList.remove('open');
+    });
     document.getElementById('btnToolPerms').onclick = () => {
       const box = document.getElementById('toolPermsBox');
       const open = box.classList.toggle('visible');
@@ -759,8 +842,7 @@ export class SettingsPanel {
         document.getElementById('bdSubagents').textContent = t.subagents + ' tokens';
         document.getElementById('bdMcp').textContent = t.mcpTools + ' tokens';
         if (msg.general) {
-          document.getElementById('presetSelect').value = msg.general.permissionPreset;
-          document.getElementById('presetDesc').textContent = PRESET_DESCS[msg.general.permissionPreset] || '';
+          setPresetUI(msg.general.permissionPreset);
           const perms = msg.general.toolPermissions || {};
           let allowCount = 0;
           let restrictedCount = 0;
