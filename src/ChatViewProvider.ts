@@ -7,6 +7,7 @@ import { promisify } from "util";
 
 const execFileAsync = promisify(execFile);
 import { GeminiContent, runGeminiAgentTurn } from "./geminiClient";
+import { stopBackgroundTask } from "./agentTools";
 import { SettingsPanel } from "./SettingsPanel";
 import {
   ConversationMessage,
@@ -379,6 +380,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         }
         case "stopGeneration": {
           this.abortController?.abort();
+          break;
+        }
+        case "stopTask": {
+          stopBackgroundTask(String(msg.taskId || ""));
           break;
         }
         case "clearChat": {
@@ -1245,7 +1250,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           onToolResult: (name, res) => {
             if (this.currentConvId !== runConvId) return;
             if (name === "run_command") {
-              turnSteps.push({ type: "command", command: lastCmd, stdout: res.stdout || "", stderr: res.stderr || "" });
+              turnSteps.push({
+                type: "command",
+                command: lastCmd,
+                stdout: res.stdout || (res.isBackground ? String(res.message || "Running in background...") : ""),
+                stderr: res.stderr || "",
+              });
             } else if (name === "list_dir") {
               const items = (res.items as Array<{ name: string; type: string }>) || [];
               const dirPath = String(res.path || ".");
@@ -1395,6 +1405,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           ...getGeneralSettings(this.context),
           browserJsExecutionPolicy: getBrowserSettings(this.context).jsExecutionPolicy,
           browserActuationRules: getBrowserSettings(this.context).actuationRules,
+          onTaskUpdate: (task) => {
+            if (this.currentConvId === runConvId) {
+              this.view?.webview.postMessage({ type: "taskUpdate", task });
+            }
+          },
         },
       );
 
