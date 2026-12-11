@@ -52,7 +52,14 @@ export class SettingsPanel {
 
         case 'updateGeneral': {
           const current = getGeneralSettings(this.context);
-          const updated: GeneralSettings = { ...current, ...msg.patch };
+          const patch = (msg.patch || {}) as Partial<GeneralSettings>;
+          const updated: GeneralSettings = {
+            ...current,
+            ...patch,
+            toolPermissions: patch.toolPermissions
+              ? { ...(current.toolPermissions || {}), ...patch.toolPermissions }
+              : current.toolPermissions
+          };
           await saveGeneralSettings(this.context, updated);
           this.sendState(data, updated, getNotificationSettings(this.context));
           await vscode.commands.executeCommand('ridaCode.refreshGeneralSettings', updated);
@@ -80,6 +87,7 @@ export class SettingsPanel {
           const updated: AppearanceSettings = { ...current, ...msg.patch };
           await saveAppearanceSettings(this.context, updated);
           this.sendState(data, getGeneralSettings(this.context));
+          await vscode.commands.executeCommand('ridaCode.refreshAppearanceSettings', updated);
           break;
         }
 
@@ -386,26 +394,44 @@ export class SettingsPanel {
           <div>
             <div style="font-weight:500;">Permission preset</div>
             <div style="color:var(--muted);font-size:12px;">Controls the actions the agent can take.</div>
+            <div id="presetDesc" style="color:var(--accent);font-size:11px;margin-top:4px;"></div>
           </div>
           <select id="presetSelect">
-            <option value="Turbo">Turbo</option>
-            <option value="Balanced">Balanced</option>
-            <option value="Strict">Strict</option>
+            <option value="Turbo">Turbo — Auto-approve all file, terminal, and tool actions</option>
+            <option value="Balanced">Balanced — Auto-approve file edits; ask before running terminal commands</option>
+            <option value="Strict">Strict — Ask confirmation before file writes, edits, terminal, and MCP tools</option>
           </select>
         </div>
         <div class="setting-row">
           <div>
-            <div style="font-weight:500;">Tool permissions <span class="badge">6</span></div>
+            <div style="font-weight:500;">Tool permissions <span class="badge" id="toolPermsBadge">6</span></div>
             <div style="color:var(--muted);font-size:12px;">Modify permissions for file, terminal, and MCP tools.</div>
           </div>
           <button class="btn-ghost" id="btnToolPerms">Open</button>
         </div>
+        <div id="toolPermsBox" class="add-form" style="padding:8px 0 12px;border-bottom:1px solid var(--border);">
+          <div class="setting-row" style="padding:6px 0;"><span><code>read_file</code> — Read workspace/artifact files</span><select data-tool="read_file"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
+          <div class="setting-row" style="padding:6px 0;"><span><code>write_file</code> — Create or overwrite files</span><select data-tool="write_file"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
+          <div class="setting-row" style="padding:6px 0;"><span><code>edit_file</code> — Edit existing file content</span><select data-tool="edit_file"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
+          <div class="setting-row" style="padding:6px 0;"><span><code>run_command</code> — Execute shell/terminal commands</span><select data-tool="run_command"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
+          <div class="setting-row" style="padding:6px 0;"><span><code>browser_fetch</code> — Fetch external web URLs</span><select data-tool="browser_fetch"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
+          <div class="setting-row" style="padding:6px 0;border-bottom:none;"><span><code>call_mcp_tool</code> — Invoke external MCP servers</span><select data-tool="call_mcp_tool"><option value="Allow">Allow</option><option value="Ask">Ask</option><option value="Deny">Deny</option></select></div>
+        </div>
         <div class="setting-row">
           <div>
-            <div style="font-weight:500;">Network access rules <span class="badge">1</span></div>
+            <div style="font-weight:500;">Network access rules <span class="badge" id="netRulesBadge">1</span></div>
             <div style="color:var(--muted);font-size:12px;">Configure allowed and denied URLs for reading.</div>
           </div>
           <button class="btn-ghost" id="btnNetRules">Open</button>
+        </div>
+        <div id="netRulesBox" class="add-form" style="padding:8px 0 12px;">
+          <label style="font-size:11px;color:var(--muted);">Allowed domains / URL patterns (one per line, * = all)</label>
+          <textarea id="netAllowInput" rows="2" placeholder="*"></textarea>
+          <label style="font-size:11px;color:var(--muted);">Denied domains / URL patterns (one per line, overrides allowlist)</label>
+          <textarea id="netDenyInput" rows="2" placeholder="e.g. localhost, *.internal.corp"></textarea>
+          <div style="display:flex;justify-content:flex-end;">
+            <button class="btn" id="btnSaveNetRules">Save Network Rules</button>
+          </div>
         </div>
       </div>
 
@@ -599,8 +625,50 @@ export class SettingsPanel {
       vscode.postMessage({ type: 'saveApiKey', apiKey: val });
       document.getElementById('settingsApiKey').value = '';
     };
+    const PRESET_DESCS = {
+      Turbo: 'Turbo: Semua aksi baca/tulis file, terminal, fetch URL, dan MCP dijalankan otomatis tanpa konfirmasi.',
+      Balanced: 'Balanced: Edit file & baca data berjalan otomatis; perintah terminal (run_command) meminta izin.',
+      Strict: 'Strict: Menulis/mengedit file, menjalankan terminal, dan memanggil MCP tool selalu meminta konfirmasi.'
+    };
+    const PRESET_DEFAULTS = {
+      Turbo: { read_file: 'Allow', write_file: 'Allow', edit_file: 'Allow', run_command: 'Allow', browser_fetch: 'Allow', call_mcp_tool: 'Allow' },
+      Balanced: { read_file: 'Allow', write_file: 'Allow', edit_file: 'Allow', run_command: 'Ask', browser_fetch: 'Allow', call_mcp_tool: 'Allow' },
+      Strict: { read_file: 'Allow', write_file: 'Ask', edit_file: 'Ask', run_command: 'Ask', browser_fetch: 'Allow', call_mcp_tool: 'Ask' }
+    };
     document.getElementById('presetSelect').onchange = (e) => {
-      vscode.postMessage({ type: 'updateGeneral', patch: { permissionPreset: e.target.value } });
+      const preset = e.target.value;
+      document.getElementById('presetDesc').textContent = PRESET_DESCS[preset] || '';
+      vscode.postMessage({
+        type: 'updateGeneral',
+        patch: { permissionPreset: preset, toolPermissions: PRESET_DEFAULTS[preset] || PRESET_DEFAULTS.Turbo }
+      });
+    };
+    document.getElementById('btnToolPerms').onclick = () => {
+      const box = document.getElementById('toolPermsBox');
+      const open = box.classList.toggle('visible');
+      document.getElementById('btnToolPerms').textContent = open ? 'Close' : 'Open';
+    };
+    document.querySelectorAll('#toolPermsBox select[data-tool]').forEach((sel) => {
+      sel.onchange = () => {
+        const patchPerms = {};
+        patchPerms[sel.dataset.tool] = sel.value;
+        vscode.postMessage({ type: 'updateGeneral', patch: { toolPermissions: patchPerms } });
+      };
+    });
+    document.getElementById('btnNetRules').onclick = () => {
+      const box = document.getElementById('netRulesBox');
+      const open = box.classList.toggle('visible');
+      document.getElementById('btnNetRules').textContent = open ? 'Close' : 'Open';
+    };
+    document.getElementById('btnSaveNetRules').onclick = () => {
+      const allowList = document.getElementById('netAllowInput').value.split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+      const denyList = document.getElementById('netDenyInput').value.split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
+      vscode.postMessage({
+        type: 'updateGeneral',
+        patch: { networkAllowedDomains: allowList.length ? allowList : ['*'], networkDeniedDomains: denyList }
+      });
+      document.getElementById('netRulesBox').classList.remove('visible');
+      document.getElementById('btnNetRules').textContent = 'Open';
     };
     document.getElementById('chkNotifyComplete').onchange = (e) => {
       vscode.postMessage({ type: 'updateNotifications', patch: { notifyOnComplete: e.target.checked } });
@@ -692,6 +760,23 @@ export class SettingsPanel {
         document.getElementById('bdMcp').textContent = t.mcpTools + ' tokens';
         if (msg.general) {
           document.getElementById('presetSelect').value = msg.general.permissionPreset;
+          document.getElementById('presetDesc').textContent = PRESET_DESCS[msg.general.permissionPreset] || '';
+          const perms = msg.general.toolPermissions || {};
+          let allowCount = 0;
+          let restrictedCount = 0;
+          document.querySelectorAll('#toolPermsBox select[data-tool]').forEach((sel) => {
+            if (perms[sel.dataset.tool]) sel.value = perms[sel.dataset.tool];
+            if (sel.value === 'Allow') allowCount++;
+            else restrictedCount++;
+          });
+          document.getElementById('toolPermsBadge').textContent = restrictedCount > 0
+            ? allowCount + ' Allow · ' + restrictedCount + ' Restricted'
+            : String(allowCount || 6);
+          const allows = Array.isArray(msg.general.networkAllowedDomains) ? msg.general.networkAllowedDomains : ['*'];
+          const denies = Array.isArray(msg.general.networkDeniedDomains) ? msg.general.networkDeniedDomains : [];
+          document.getElementById('netAllowInput').value = allows.join('\\n');
+          document.getElementById('netDenyInput').value = denies.join('\\n');
+          document.getElementById('netRulesBadge').textContent = String(allows.length + denies.length);
           document.querySelectorAll('#queueSeg .seg-btn').forEach((b) => {
             b.classList.toggle('active', b.dataset.val === msg.general.queuedMessages);
           });

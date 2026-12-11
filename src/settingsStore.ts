@@ -65,22 +65,62 @@ const DEFAULT_DATA: CustomizationsData = {
   ]
 };
 
+export type ToolPermissionMode = 'Allow' | 'Ask' | 'Deny';
+
+export interface ToolPermissions {
+  read_file: ToolPermissionMode;
+  write_file: ToolPermissionMode;
+  edit_file: ToolPermissionMode;
+  run_command: ToolPermissionMode;
+  browser_fetch: ToolPermissionMode;
+  call_mcp_tool: ToolPermissionMode;
+}
+
 export interface GeneralSettings {
   permissionPreset: 'Turbo' | 'Balanced' | 'Strict';
+  toolPermissions?: Partial<ToolPermissions>;
+  networkAllowedDomains?: string[];
+  networkDeniedDomains?: string[];
   queuedMessages: 'Queue' | 'Send Immediately';
   sendMessageKey: 'Enter' | 'Ctrl+Enter';
 }
 
 const GENERAL_KEY = 'ridaCode.generalSettings';
 
+const DEFAULT_TOOL_PERMS: ToolPermissions = {
+  read_file: 'Allow',
+  write_file: 'Allow',
+  edit_file: 'Allow',
+  run_command: 'Allow',
+  browser_fetch: 'Allow',
+  call_mcp_tool: 'Allow'
+};
+
 const DEFAULT_GENERAL: GeneralSettings = {
   permissionPreset: 'Turbo',
+  toolPermissions: { ...DEFAULT_TOOL_PERMS },
+  networkAllowedDomains: ['*'],
+  networkDeniedDomains: [],
   queuedMessages: 'Queue',
   sendMessageKey: 'Enter'
 };
 
 export function getGeneralSettings(context: vscode.ExtensionContext): GeneralSettings {
-  return context.globalState.get<GeneralSettings>(GENERAL_KEY, DEFAULT_GENERAL);
+  const saved = context.globalState.get<Partial<GeneralSettings>>(GENERAL_KEY, {});
+  return {
+    ...DEFAULT_GENERAL,
+    ...saved,
+    toolPermissions: {
+      ...DEFAULT_TOOL_PERMS,
+      ...(saved.toolPermissions || {})
+    },
+    networkAllowedDomains: Array.isArray(saved.networkAllowedDomains)
+      ? saved.networkAllowedDomains
+      : DEFAULT_GENERAL.networkAllowedDomains,
+    networkDeniedDomains: Array.isArray(saved.networkDeniedDomains)
+      ? saved.networkDeniedDomains
+      : DEFAULT_GENERAL.networkDeniedDomains
+  };
 }
 
 export async function saveGeneralSettings(
