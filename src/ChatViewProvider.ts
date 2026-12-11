@@ -108,6 +108,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             appearance: getAppearanceSettings(this.context),
             conversations,
             currentConvId: this.currentConvId,
+            title: this.currentConvTitle || "New Conversation",
+            messages: this.uiMessages.length ? this.hydrateMessagesForWebview(this.uiMessages) : undefined,
             artifacts: this.listConversationArtifacts(this.currentConvId),
           });
           if (hasKey) {
@@ -128,33 +130,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             (c) => c.id === msg.id,
           );
           if (conv) {
+            this.abortController?.abort();
+            this.abortController = undefined;
             this.currentConvId = conv.id;
             this.currentConvTitle = conv.title;
             this.history = (conv.geminiHistory || []) as GeminiContent[];
-            this.uiMessages = (conv.uiMessages || []).map((m) => {
-              let nextMsg = m;
-              if (m.workMeta && Array.isArray(m.workMeta.steps)) {
-                const steps = m.workMeta.steps.map((st) => {
-                  const rec = st as Record<string, unknown>;
-                  const fp = typeof rec.filePath === "string" ? rec.filePath : "";
-                  if (fp && /\.(png|jpe?g|webp|gif)$/i.test(fp) && fs.existsSync(fp) && this.view) {
-                    return { ...rec, imageUri: this.view.webview.asWebviewUri(vscode.Uri.file(fp)).toString() };
-                  }
-                  return st;
-                });
-                nextMsg = { ...nextMsg, workMeta: { ...m.workMeta, steps } };
-              }
-              if (Array.isArray(m.attachments) && this.view) {
-                const atts = m.attachments.map((att) => {
-                  if (att.mimeType && att.pathOrUrl && fs.existsSync(att.pathOrUrl)) {
-                    return { ...att, previewUri: this.view!.webview.asWebviewUri(vscode.Uri.file(att.pathOrUrl)).toString() };
-                  }
-                  return att;
-                });
-                nextMsg = { ...nextMsg, attachments: atts };
-              }
-              return nextMsg;
-            });
+            this.uiMessages = this.hydrateMessagesForWebview(conv.uiMessages || []);
             if (this.view) this.view.title = conv.title;
             this.view?.webview.postMessage({
               type: "conversationLoaded",
@@ -703,7 +684,38 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  private hydrateMessagesForWebview(messages: ConversationMessage[]): ConversationMessage[] {
+    return (messages || []).map((m) => {
+      if (!m || typeof m !== "object") return m;
+      let nextMsg = m;
+      if (m.workMeta && Array.isArray(m.workMeta.steps)) {
+        const steps = m.workMeta.steps.map((st) => {
+          if (!st || typeof st !== "object") return st;
+          const rec = st as Record<string, unknown>;
+          const fp = typeof rec.filePath === "string" ? rec.filePath : "";
+          if (fp && /\.(png|jpe?g|webp|gif)$/i.test(fp) && fs.existsSync(fp) && this.view) {
+            return { ...rec, imageUri: this.view.webview.asWebviewUri(vscode.Uri.file(fp)).toString() };
+          }
+          return st;
+        });
+        nextMsg = { ...nextMsg, workMeta: { ...m.workMeta, steps } };
+      }
+      if (Array.isArray(m.attachments) && this.view) {
+        const atts = m.attachments.map((att) => {
+          if (att && att.mimeType && att.pathOrUrl && fs.existsSync(att.pathOrUrl)) {
+            return { ...att, previewUri: this.view!.webview.asWebviewUri(vscode.Uri.file(att.pathOrUrl)).toString() };
+          }
+          return att;
+        });
+        nextMsg = { ...nextMsg, attachments: atts };
+      }
+      return nextMsg;
+    });
+  }
+
   public clearHistory(): void {
+    this.abortController?.abort();
+    this.abortController = undefined;
     this.history = [];
     this.uiMessages = [];
     this.currentConvId = `conv-${Date.now()}`;
@@ -976,6 +988,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       text: text || "[Attachments]",
       attachments: savedAttachments.length ? savedAttachments : undefined,
     });
+    await this.persistCurrentConversation(apiKey, model);
     this.view?.webview.postMessage({
       type: "artifactsUpdated",
       artifacts: this.listConversationArtifacts(this.currentConvId),
@@ -995,6 +1008,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     const model = vscode.workspace
       .getConfiguration("ridaCode")
       .get<string>("model", "gemini-2.5-flash");
+    const runConvId = this.currentConvId;
     this.abortController = new AbortController();
     const turnStart = Date.now();
     const turnSteps: unknown[] = [];
@@ -1008,12 +1022,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         this.history,
         {
           onChunk: (chunk) => {
-            this.view?.webview.postMessage({ type: "assistantChunk", text: chunk });
+            if (this.currentConvId === runConvId) {
+              this.view?.webview.postMessage({ type: "assistantChunk", text: chunk });
+            }
           },
           onThought: (thought) => {
-            this.view?.webview.postMessage({ type: "assistantThought", text: thought });
+            if (this.currentConvId === runConvId) {
+              this.view?.webview.postMessage({ type: "assistantThought", text: thought });
+            }
           },
           onToolCall: (name, args) => {
+            if (this.currentConvId !== runConvId) return;
             if (name === "run_command") {
               lastCmd = String(args.command || "");
             } else if (name === "read_file" || name === "list_dir" || name === "grep_search" || name === "browser_fetch" || name === "invoke_subagent" || name === "call_mcp_tool") {
@@ -1022,6 +1041,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             this.view?.webview.postMessage({ type: "toolCall", name, args });
           },
           onToolResult: (name, res) => {
+            if (this.currentConvId !== runConvId) return;
             if (name === "run_command") {
               turnSteps.push({ type: "command", command: lastCmd, stdout: res.stdout || "", stderr: res.stderr || "" });
             } else if (name === "list_dir") {
@@ -1176,6 +1196,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         },
       );
 
+      if (this.currentConvId !== runConvId) return;
       this.history = result.updatedHistory;
       if (turnChecklist.length > 0) {
         turnChecklist = turnChecklist.map((st) =>
@@ -1205,13 +1226,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         });
       }
     } catch (err: unknown) {
+      if (this.currentConvId !== runConvId) return;
       if (err instanceof Error && err.name === "AbortError") {
+        const elapsed = Math.max(1, Math.round((Date.now() - turnStart) / 1000));
+        const workMeta = turnSteps.length > 0 || turnChecklist.length > 0
+          ? { label: `Stopped after ${elapsed}s`, steps: turnSteps, ...(turnChecklist.length > 0 ? { checklist: turnChecklist } : {}) }
+          : undefined;
+        const msgTs = Date.now();
+        this.uiMessages.push({ role: "assistant", text: "(Stopped by user)", ...(workMeta ? { workMeta } : {}), timestamp: msgTs });
+        await this.persistCurrentConversation(apiKey, model);
         this.view?.webview.postMessage({
           type: "assistantReply",
           text: "(Stopped by user)",
+          timestamp: msgTs,
         });
       } else {
         const message = err instanceof Error ? err.message : String(err);
+        this.uiMessages.push({ role: "error", text: message, timestamp: Date.now() });
+        await this.persistCurrentConversation(apiKey, model);
         this.view?.webview.postMessage({
           type: "assistantError",
           error: message,
@@ -1226,7 +1258,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       }
     } finally {
       this.abortController = undefined;
-      this.view?.webview.postMessage({ type: "turnComplete" });
+      if (this.currentConvId === runConvId) {
+        this.view?.webview.postMessage({ type: "turnComplete" });
+      }
     }
   }
 
