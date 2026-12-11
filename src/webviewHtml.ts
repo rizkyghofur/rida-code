@@ -2706,48 +2706,23 @@ export function getWebviewHtml(
     btnWelcomeSettings.onclick = () => vscode.postMessage({ type: 'openSettings' });
     document.getElementById('btnClear').onclick = () => vscode.postMessage({ type: 'clearChat' });
 
-    let mediaRecorder = null;
-    let audioChunks = [];
-
-    btnMic.onclick = async () => {
-      if (isRecording && mediaRecorder) {
-        mediaRecorder.stop();
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        audioChunks = [];
-        mediaRecorder = new MediaRecorder(stream);
-        mediaRecorder.onstart = () => {
-          isRecording = true;
-          btnMic.classList.add('recording');
-        };
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) audioChunks.push(e.data);
-        };
-        mediaRecorder.onstop = () => {
-          isRecording = false;
-          btnMic.classList.remove('recording');
-          stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            const b64 = String(reader.result || '').split(',')[1] || '';
-            if (b64) {
-              vscode.postMessage({ type: 'transcribeAudio', mimeType: blob.type || 'audio/webm', base64Data: b64 });
-            }
-          };
-          reader.readAsDataURL(blob);
-        };
-        mediaRecorder.start();
-      } catch (err) {
-        addMessage('error', 'Microphone access denied or unavailable: ' + (err && err.message ? err.message : err));
+    btnMic.title = 'Voice input (system microphone)';
+    btnMic.onclick = () => {
+      if (isRecording) {
+        vscode.postMessage({ type: 'stopSystemRecord' });
+      } else {
+        vscode.postMessage({ type: 'startSystemRecord' });
       }
     };
 
     window.addEventListener('message', (event) => {
       const msg = event.data;
       switch (msg.type) {
+        case 'recordState':
+          isRecording = Boolean(msg.recording);
+          btnMic.classList.toggle('recording', isRecording);
+          btnMic.title = isRecording ? 'Recording system audio... Click to stop' : 'Voice input (system microphone)';
+          break;
         case 'audioTranscribed':
           if (msg.text) {
             promptInput.value += (promptInput.value ? ' ' : '') + msg.text;
