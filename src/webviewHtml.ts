@@ -211,6 +211,38 @@ export function getWebviewHtml(
       0%, 100% { opacity: 0.45; }
       50% { opacity: 1; }
     }
+    .task-plan-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 14px;
+      margin: 6px 0 8px;
+      background: rgba(255, 255, 255, 0.015);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .task-plan-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .task-plan-row.done, .task-plan-row.skipped { color: var(--muted); }
+    .task-plan-row.in_progress { color: #ffffff; font-weight: 500; }
+    .task-plan-row.pending { color: var(--fg); }
+    .task-plan-row.failed { color: #f87171; }
+    .task-plan-icon {
+      width: 16px;
+      height: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .task-plan-row.in_progress .task-plan-icon {
+      animation: pulseText 1.4s ease-in-out infinite;
+    }
     .worked-block {
       font-size: 13px;
       color: var(--muted);
@@ -1854,12 +1886,46 @@ export function getWebviewHtml(
     let workChevEl = null;
     let workStatusText = 'Thinking...';
     let liveThoughtEl = null;
+    let liveChecklistEl = null;
     let conversationStepsMode = 'Default';
+
+    function renderChecklistCard(cardEl, steps) {
+      if (!cardEl || !Array.isArray(steps) || steps.length === 0) return;
+      cardEl.innerHTML = '';
+      cardEl.style.display = 'flex';
+      steps.forEach((st) => {
+        const status = String((st && st.status) || 'pending');
+        const row = document.createElement('div');
+        row.className = 'task-plan-row ' + status;
+        const icon = document.createElement('span');
+        icon.className = 'task-plan-icon';
+        if (status === 'done') {
+          icon.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.75;"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11.5 14.5 15.5 9.5"/></svg>';
+        } else if (status === 'in_progress') {
+          icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="3.5" height="3.5" rx="1"/><rect x="9.5" y="3" width="3.5" height="3.5" rx="1"/><rect x="3" y="9.5" width="3.5" height="3.5" rx="1"/><rect x="9.5" y="9.5" width="3.5" height="3.5" rx="1"/></svg>';
+        } else if (status === 'failed') {
+          icon.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>';
+        } else if (status === 'skipped') {
+          icon.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="opacity:0.65;"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="16" y2="12"/></svg>';
+        } else {
+          icon.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="opacity:0.55;"><circle cx="12" cy="12" r="9"/></svg>';
+        }
+        const lbl = document.createElement('span');
+        lbl.textContent = String((st && st.title) || '');
+        row.appendChild(icon);
+        row.appendChild(lbl);
+        cardEl.appendChild(row);
+      });
+    }
 
     function showThinking() {
       if (workTimer) { clearInterval(workTimer); workTimer = null; }
       turnStartTime = Date.now();
       currentTurnSteps = [];
+      const planCard = document.createElement('div');
+      planCard.className = 'task-plan-card';
+      planCard.style.display = 'none';
+      liveChecklistEl = planCard;
       const block = document.createElement('div');
       block.className = 'worked-block';
       const toggle = document.createElement('button');
@@ -1889,6 +1955,7 @@ export function getWebviewHtml(
       };
       block.appendChild(toggle);
       block.appendChild(stepsEl);
+      messagesEl.appendChild(planCard);
       messagesEl.appendChild(block);
       messagesEl.scrollTop = messagesEl.scrollHeight;
       thinkingEl = block;
@@ -2152,6 +2219,12 @@ export function getWebviewHtml(
 
     function renderSavedWorkMeta(workMeta) {
       if (!workMeta || !workMeta.label) return;
+      if (Array.isArray(workMeta.checklist) && workMeta.checklist.length > 0) {
+        const cCard = document.createElement('div');
+        cCard.className = 'task-plan-card';
+        renderChecklistCard(cCard, workMeta.checklist);
+        messagesEl.appendChild(cCard);
+      }
       const block = document.createElement('div');
       block.className = 'worked-block';
       const toggle = document.createElement('button');
@@ -2178,6 +2251,7 @@ export function getWebviewHtml(
       };
       block.appendChild(toggle);
       block.appendChild(stepsEl);
+      messagesEl.appendChild(planCard);
       messagesEl.appendChild(block);
       if (hasSteps) {
         workMeta.steps.forEach((st) => {
@@ -2752,6 +2826,10 @@ export function getWebviewHtml(
           else if (msg.name === 'generate_office') workStatusText = 'Generating ' + String(args.format || 'office').toUpperCase() + '...';
           else if (msg.name === 'write_artifact') workStatusText = 'Writing ' + shortPath(args.filename || 'artifact') + '...';
           else if (msg.name === 'list_artifacts') workStatusText = 'Listing artifacts...';
+          else if (msg.name === 'update_steps') {
+            const active = Array.isArray(args.steps) ? args.steps.find((s) => s && s.status === 'in_progress') : null;
+            workStatusText = active && active.title ? String(active.title) + '...' : 'Updating steps...';
+          }
           else if (msg.name === 'invoke_subagent') workStatusText = 'Running subagent (' + (args.role || 'helper') + ')...';
           else if (msg.name === 'call_mcp_tool') workStatusText = 'Calling MCP (' + (args.toolName || '') + ')...';
           else workStatusText = 'Running ' + msg.name + '...';
@@ -2949,6 +3027,12 @@ export function getWebviewHtml(
             renderChangesBar();
           }
           break;
+        case 'stepsUpdated':
+          if (liveChecklistEl && Array.isArray(msg.steps)) {
+            renderChecklistCard(liveChecklistEl, msg.steps);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+          }
+          break;
         case 'assistantThought':
           if (workChevEl) workChevEl.style.display = 'inline-flex';
           if (workStepsEl) {
@@ -2976,6 +3060,10 @@ export function getWebviewHtml(
           break;
         case 'assistantReply':
           setBusyState(false);
+          if (Array.isArray(msg.checklist) && liveChecklistEl) {
+            renderChecklistCard(liveChecklistEl, msg.checklist);
+          }
+          liveChecklistEl = null;
           const stepsSnapshot = [...currentTurnSteps];
           removeThinking();
           renderWorkedBlock();
@@ -2990,6 +3078,7 @@ export function getWebviewHtml(
           break;
         case 'assistantError':
           setBusyState(false);
+          liveChecklistEl = null;
           removeThinking();
           streamingEl = null;
           streamingText = '';
