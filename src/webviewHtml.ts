@@ -289,10 +289,6 @@ export function getWebviewHtml(
       line-height: 1.45;
       color: var(--muted);
     }
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      margin: 4px 0;
-    }
     #changesBar {
       margin: 0 10px 4px;
       background: var(--card-bg);
@@ -763,9 +759,9 @@ export function getWebviewHtml(
   </div>
 
   <div id="changesBar">
-    <div id="changesList" class="open"></div>
+    <div id="changesList"></div>
     <div class="changes-footer">
-      <button class="ghost-btn" id="btnToggleChanges" style="padding:2px 4px;color:var(--fg);">1 File With Changes ⌄</button>
+      <button class="ghost-btn" id="btnToggleChanges" style="padding:2px 4px;color:var(--fg);gap:5px;"></button>
       <div style="display:flex;gap:6px;">
         <button class="ghost-btn" id="btnRejectAll">Reject all</button>
         <button class="btn-accept" id="btnAcceptAll">Accept all</button>
@@ -882,28 +878,39 @@ export function getWebviewHtml(
     const btnToggleChanges = document.getElementById('btnToggleChanges');
     let pendingChanges = [];
 
+    function updateChangesToggleLabel() {
+      const isOpen = changesList.classList.contains('open');
+      btnToggleChanges.innerHTML =
+        '<span>' + pendingChanges.length + (pendingChanges.length === 1 ? ' File With Changes' : ' Files With Changes') + '</span>' +
+        '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition:transform 0.15s;transform:rotate(' + (isOpen ? '90deg' : '0deg') + ');"><polyline points="9 18 15 12 9 6"/></svg>';
+    }
+
     function renderChangesBar() {
       changesList.innerHTML = '';
       if (pendingChanges.length === 0) {
         changesBar.classList.remove('visible');
+        changesList.classList.remove('open');
         return;
       }
       changesBar.classList.add('visible');
-      btnToggleChanges.textContent = pendingChanges.length + (pendingChanges.length === 1 ? ' File With Changes ⌄' : ' Files With Changes ⌄');
+      updateChangesToggleLabel();
       pendingChanges.forEach((c) => {
         const row = document.createElement('div');
         row.className = 'change-row';
         row.innerHTML =
           '<span style="color:#4ade80;">+' + c.added + '</span>' +
           '<span style="color:#f87171;">-' + c.removed + '</span>' +
-          '<span style="font-weight:500;">' + c.file + '</span>' +
-          '<span style="color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + c.path + '</span>';
+          '<span style="font-weight:500;">' + escapeHtml(c.file) + '</span>' +
+          '<span style="color:var(--muted);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(c.path) + '</span>';
         row.onclick = () => vscode.postMessage({ type: 'openDiff', path: c.path, beforeContent: c.beforeContent, afterContent: c.afterContent });
         changesList.appendChild(row);
       });
     }
 
-    btnToggleChanges.onclick = () => changesList.classList.toggle('open');
+    btnToggleChanges.onclick = () => {
+      changesList.classList.toggle('open');
+      updateChangesToggleLabel();
+    };
     document.getElementById('btnAcceptAll').onclick = () => {
       pendingChanges = [];
       renderChangesBar();
@@ -2393,6 +2400,8 @@ export function getWebviewHtml(
           spSubagents = [];
           spTasks = [];
           spArtifacts = Array.isArray(msg.artifacts) ? msg.artifacts : [];
+          pendingChanges = [];
+          renderChangesBar();
           renderRightPanel();
           (msg.messages || []).forEach((m) => {
             if (m.role === 'assistant' && m.workMeta) {
@@ -2411,6 +2420,8 @@ export function getWebviewHtml(
           spSubagents = [];
           spTasks = [];
           spArtifacts = [];
+          pendingChanges = [];
+          renderChangesBar();
           renderRightPanel();
           if (welcomeScreen) {
             welcomeScreen.style.display = 'flex';
