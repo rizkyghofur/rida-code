@@ -1979,6 +1979,7 @@ export function getWebviewHtml(
 
     function createStepElement(step) {
       const s = document.createElement('div');
+      if (!step) return s;
       if (typeof step === 'string') {
         s.textContent = step;
       } else if (step.type === 'detail' && step.action === 'Analyzed' && step.filePath) {
@@ -2073,21 +2074,26 @@ export function getWebviewHtml(
         verb.textContent = 'Edited';
         const fileBtn = document.createElement('span');
         fileBtn.className = 'step-file-link';
-        fileBtn.textContent = step.file;
+        const stepFile = step.file || (step.path ? String(step.path).split(/[\\\\/]/).pop() : 'file');
+        fileBtn.textContent = stepFile;
         fileBtn.title = 'Open file in editor';
-        fileBtn.onclick = () => vscode.postMessage({ type: 'openFile', path: step.path });
+        fileBtn.onclick = () => { if (step.path) vscode.postMessage({ type: 'openFile', path: step.path }); };
         const diffBtn = document.createElement('span');
         diffBtn.style.cssText = 'cursor:pointer;display:inline-flex;gap:5px;margin-left:2px;';
         diffBtn.title = 'Open diff';
-        diffBtn.innerHTML = '<span style="color:#4ade80;">+' + step.added + '</span><span style="color:#f87171;">-' + step.removed + '</span>';
-        diffBtn.onclick = () => vscode.postMessage({
-          type: 'openDiff',
-          path: step.path,
-          beforeContent: step.beforeContent,
-          afterContent: step.afterContent
-        });
+        diffBtn.innerHTML = '<span style="color:#4ade80;">+' + (step.added ?? 0) + '</span><span style="color:#f87171;">-' + (step.removed ?? 0) + '</span>';
+        diffBtn.onclick = () => {
+          if (step.path) {
+            vscode.postMessage({
+              type: 'openDiff',
+              path: step.path,
+              beforeContent: step.beforeContent || '',
+              afterContent: step.afterContent || ''
+            });
+          }
+        };
         row.appendChild(verb);
-        row.appendChild(makeExtBadge(step.file));
+        row.appendChild(makeExtBadge(stepFile));
         row.appendChild(fileBtn);
         row.appendChild(diffBtn);
         s.appendChild(row);
@@ -2241,7 +2247,13 @@ export function getWebviewHtml(
       const stepsEl = document.createElement('div');
       stepsEl.className = startOpen ? 'worked-steps open' : 'worked-steps';
       if (hasSteps) {
-        workMeta.steps.forEach((st) => stepsEl.appendChild(createStepElement(st)));
+        workMeta.steps.forEach((st) => {
+          try {
+            stepsEl.appendChild(createStepElement(st));
+          } catch {
+            // Skip malformed historical step
+          }
+        });
       }
       toggle.onclick = () => {
         if (!hasSteps) return;
@@ -2251,7 +2263,6 @@ export function getWebviewHtml(
       };
       block.appendChild(toggle);
       block.appendChild(stepsEl);
-      messagesEl.appendChild(planCard);
       messagesEl.appendChild(block);
       if (hasSteps) {
         workMeta.steps.forEach((st) => {
@@ -2264,6 +2275,34 @@ export function getWebviewHtml(
           }
         });
       }
+    }
+
+    function renderConversationMessages(msgs) {
+      (msgs || []).forEach((m) => {
+        if (!m || !m.role) return;
+        try {
+          if (m.role === 'assistant' && m.workMeta) {
+            renderSavedWorkMeta(m.workMeta);
+          }
+        } catch {
+          // Continue rendering message text even if saved workMeta fails
+        }
+        try {
+          addMessage(m.role, m.text, m.attachments);
+        } catch {
+          const fallback = document.createElement('div');
+          fallback.className = 'msg ' + m.role;
+          fallback.textContent = String(m.text || '');
+          messagesEl.appendChild(fallback);
+        }
+        try {
+          if (m.role === 'assistant') {
+            renderAssistantTurnFooter((m.workMeta && m.workMeta.steps) || [], m.text, m.timestamp);
+          }
+        } catch {
+          // Ignore malformed footer metadata
+        }
+      });
     }
 
     function removeThinking() {
@@ -2733,6 +2772,12 @@ export function getWebviewHtml(
             spArtifacts = msg.artifacts;
             renderRightPanel();
           }
+          if (Array.isArray(msg.messages) && msg.messages.length > 0) {
+            if (msg.title) headerTitle.textContent = msg.title;
+            messagesEl.innerHTML = '';
+            userMsgCounter = 0;
+            renderConversationMessages(msg.messages);
+          }
           if (msg.conversations) renderConversations(msg.conversations);
           if (msg.model) {
             currentModel = msg.model;
@@ -3106,6 +3151,11 @@ export function getWebviewHtml(
         case 'conversationLoaded':
           currentConvId = msg.id;
           if (msg.title) headerTitle.textContent = msg.title;
+          setBusyState(false);
+          liveChecklistEl = null;
+          removeThinking();
+          streamingEl = null;
+          streamingText = '';
           messagesEl.innerHTML = '';
           userMsgCounter = 0;
           spSubagents = [];
@@ -3114,15 +3164,7 @@ export function getWebviewHtml(
           pendingChanges = [];
           renderChangesBar();
           renderRightPanel();
-          (msg.messages || []).forEach((m) => {
-            if (m.role === 'assistant' && m.workMeta) {
-              renderSavedWorkMeta(m.workMeta);
-            }
-            addMessage(m.role, m.text, m.attachments);
-            if (m.role === 'assistant') {
-              renderAssistantTurnFooter((m.workMeta && m.workMeta.steps) || [], m.text, m.timestamp);
-            }
-          });
+          renderConversationMessages(msg.messages || []);
           break;
         case 'chatCleared':
           if (msg.currentConvId) currentConvId = msg.currentConvId;
