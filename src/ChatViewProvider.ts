@@ -684,6 +684,31 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  private extractFriendlyErrorMessage(raw: string): string {
+    const str = String(raw || "").trim();
+    const objIdx = str.indexOf("{");
+    const arrIdx = str.indexOf("[");
+    const jsonIdx = objIdx >= 0 && arrIdx >= 0 ? Math.min(objIdx, arrIdx) : Math.max(objIdx, arrIdx);
+    if (jsonIdx >= 0) {
+      try {
+        const parsed = JSON.parse(str.slice(jsonIdx)) as
+          | { error?: { message?: string }; message?: string }
+          | Array<{ error?: { message?: string }; message?: string }>;
+        const item = Array.isArray(parsed) ? parsed[0] : parsed;
+        const msg = item?.error?.message || item?.message;
+        if (msg && typeof msg === "string") {
+          const clean = msg.replace(/\s+/g, " ").trim();
+          return clean.length > 180 ? clean.slice(0, 177) + "..." : clean;
+        }
+      } catch {
+        const prefix = str.slice(0, jsonIdx).replace(/:\s*$/, "").trim();
+        if (prefix) return prefix;
+      }
+    }
+    const clean = str.replace(/\s+/g, " ").trim();
+    return clean.length > 180 ? clean.slice(0, 177) + "..." : clean;
+  }
+
   private hydrateMessagesForWebview(messages: ConversationMessage[]): ConversationMessage[] {
     return (messages || []).map((m) => {
       if (!m || typeof m !== "object") return m;
@@ -1252,7 +1277,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           this.view?.webview.postMessage({
             type: "systemNotify",
             title: "RiDa Code Error",
-            body: message,
+            body: this.extractFriendlyErrorMessage(message),
           });
         }
       }
